@@ -88,6 +88,11 @@ class Vault:
         BASE_DIR = Path(__file__).resolve().parent
         DB_PATH = BASE_DIR / "vaults" / f"{self.name}.db"
 
+        #Prevent overwriting existing vault
+        METADATA_PATH = BASE_DIR / "vaults" / f"{self.name}.json"
+        if METADATA_PATH.exists():
+            raise ValueError(f"Vault '{self.name}' already exists! Use load() instead")
+        
         #Creates vaults directory if it does not exist
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
@@ -113,7 +118,6 @@ class Vault:
         }
 
         #Save the metadata to JSON file
-        METADATA_PATH = BASE_DIR / "vaults" / f"{self.name}.json"
         with open(METADATA_PATH,"w") as f:
             json.dump(metadata,f, indent=4)
 
