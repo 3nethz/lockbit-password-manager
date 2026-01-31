@@ -1,12 +1,12 @@
-import sqlite3
+from sqlcipher3 import dbapi2 as sqlite3
 from pathlib import Path
 import os
-from argon2 import PasswordHasher
+from argon2 import PasswordHasher, low_level
 import json
 from argon2.exceptions import VerifyMismatchError, InvalidHashError, VerificationError, HashingError
 
 class Vault:
-    def __init__(self,name):
+    def __init__(self,name:str):
         """
         Initialize a Vault with given name.
 
@@ -18,13 +18,15 @@ class Vault:
         self.master_hash = None
         self.db_path = None
         self.salt = None
+        self.encryption_key = None
  
-    def initialize_database(self,db_name):
+    def initialize_database(self,db_name:str):
         """
-        Initialize a SQLite database for the password records in the vault.
+        Initialize a SQLCipher database for the password records in the vault.
 
-        Opens the SQLite database file, creates if it does not exist. Execute 
-        SQL commands to make the table passwords if it does not exist. Saves to disk.
+        Opens the database file and applies the AES-256 encryption, creates if it 
+        does not exist. Execute SQL commands to make the table passwords if it does 
+        not exist. Saves to disk.
         
         Args:
             db_name(str): The path of the database
@@ -32,7 +34,8 @@ class Vault:
         try:
             conn = sqlite3.connect(db_name)
             cursor = conn.cursor()
-
+            key_hex = self.encryption_key.hex()
+            conn.execute(f"PRAGMA key = \"x'{key_hex}'\"")
             cursor.execute('''
                            CREATE TABLE IF NOT EXISTS passwords(
                            id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -88,12 +91,15 @@ class Vault:
         #Creates vaults directory if it does not exist
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
+        #Generate random salt for encryption key derivation
+        self.salt = os.urandom(32)
+
+        #Create the encryption key for the database
+        self.generate_encryption_key(master_key)
+
         #Initialize the SQLite database with password schema
         self.initialize_database(DB_PATH)
         self.db_path = str(DB_PATH)
-
-        #Generate random salt for encryption key derivation
-        salt = os.urandom(32)
 
         #Hash the master password using argon2
         self.create_hash_from_master(master_key)
@@ -101,7 +107,7 @@ class Vault:
         #Prepare vault metadata for persistance
         metadata = {
             "name": self.name,
-            "salt" : salt.hex(),
+            "salt" : self.salt.hex(),
             "master_hash" : self.master_hash,
             "db": str(DB_PATH)       
         }
@@ -111,7 +117,7 @@ class Vault:
         with open(METADATA_PATH,"w") as f:
             json.dump(metadata,f, indent=4)
 
-    def load(self,path):
+    def load(self,path:str):
         """
         Load existing vault metadata from disk.
 
@@ -135,7 +141,7 @@ class Vault:
             self.master_hash = data['master_hash']
             self.db_path = data['db']
 
-    def unlock(self, master_key):
+    def unlock(self, master_key: str):
         """
         Checks the master key with the hashed master key and unlocks the vault.
 
@@ -166,4 +172,23 @@ class Vault:
         """
         Lock the vault, preventing access to stored passwords.
         """
+        self.encryption_key = None
         self.is_locked = True
+
+    def generate_encryption_key(self, master_key:str):
+        """
+        Generates an encryption key from the master password and the salt
+        of the specific vault.
+
+        Args:
+            master_key(str): The master password
+        """
+        self.encryption_key = low_level.hash_secret_raw(
+            secret=master_key.encode(),
+            salt= self.salt,
+            time_cost=3,
+            memory_cost=65536,
+            parallelism=4,
+            hash_len=32,
+            type=low_level.Type.ID
+        )
