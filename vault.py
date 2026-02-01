@@ -43,7 +43,9 @@ class Vault:
                            username TEXT,
                            password TEXT,
                            URL TEXT,
-                           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                           notes TEXT,
+                           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                           last_modified_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                            )
                         ''')
 
