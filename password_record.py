@@ -1,4 +1,4 @@
-import datetime import datetime
+from datetime import datetime
 class PasswordRecord:
     def __init__(
             self, 
