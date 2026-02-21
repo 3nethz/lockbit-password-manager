@@ -90,7 +90,8 @@ class PasswordManager:
         conn = self._get_connection()
         try:
             cursor = conn.execute('''
-            SELECT * FROM passwords
+            SELECT id, title, username, password, URL AS url, notes, created_at, last_modified_at
+            FROM passwords
             WHERE title LIKE ?''',(f"%{title}%",))
 
             rows = cursor.fetchall()
@@ -191,7 +192,8 @@ class PasswordManager:
         conn = self._get_connection()
         try:
             cursor = conn.execute('''
-            SELECT * FROM passwords
+            SELECT id, title, username, password, URL AS url, notes, created_at, last_modified_at
+            FROM passwords
             ''')
             rows = cursor.fetchall()
             return [PasswordRecord.from_dict(dict(row)) for row in rows]
