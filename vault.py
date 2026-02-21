@@ -3,7 +3,11 @@ from pathlib import Path
 import os
 from argon2 import PasswordHasher, low_level
 import json
-from argon2.exceptions import VerifyMismatchError, InvalidHashError, VerificationError, HashingError
+from argon2.exceptions import (
+    VerifyMismatchError,
+    HashingError
+)
+import json
 
 class Vault:
     def __init__(self,name:str):
@@ -106,7 +110,8 @@ class Vault:
 
         #Initialize the SQLite database with password schema
         self.initialize_database(DB_PATH)
-        self.db_path = str(DB_PATH)
+        # keep db_path as a Path object for later manipulation
+        self.db_path = DB_PATH
 
         #Hash the master password using argon2
         self.create_hash_from_master(master_key)
@@ -145,7 +150,8 @@ class Vault:
             #Initialize the attributes of the vault object
             self.salt = bytes.fromhex(data['salt'])
             self.master_hash = data['master_hash']
-            self.db_path = data['db']
+            # store the path as a Path object so .parent and other properties work
+            self.db_path = Path(data['db'])
 
     def unlock(self, master_key: str):
         """
@@ -162,23 +168,28 @@ class Vault:
         try:
             ph.verify(self.master_hash, master_key)
             self.generate_encryption_key(master_key)
+
+            conn = sqlite3.connect(self.db_path)
+            conn.execute(f"PRAGMA key = \"x'{self.encryption_key.hex()}'\"")
+
+            #test the key works
+            conn.execute("SELECT count(*) FROM sqlite_master;")
+            conn.close()
+
             self.is_locked = False
             return True
-        except VerifyMismatchError:
-            print("Error: Incorrect master key.")
-        except InvalidHashError:
-            print("Error: The stored hash is corrupted or incorrectly formatted.")
-        except VerificationError as e:
-            print(f"Error: A general verification error occurred: {e}")
-        except Exception as e:
-            print(f"Unexpected error: {e}")
 
+        except VerifyMismatchError:
+            print("Incorrect master password")
+        except Exception as e:
+            print(f"Unlock failed: {e}")
+
+        self.encryption_key = None
         return False
 
     def lock(self):
-        """
-        Lock the vault, preventing access to stored passwords.
-        """
+        if self.encryption_key:
+            self.encryption_key = b'\x00' * len(self.encryption_key)
         self.encryption_key = None
         self.is_locked = True
 
@@ -199,3 +210,53 @@ class Vault:
             hash_len=32,
             type=low_level.Type.ID
         )
+    def change_master_password(self, old_password: str, new_password: str) -> bool:
+
+        if not self.unlock(old_password):
+            return False
+
+        try:
+            new_salt = os.urandom(32)
+            hasher = PasswordHasher()
+            new_master_hash = hasher.hash(new_password)
+
+            # derive new encryption key
+            new_key = low_level.hash_secret_raw(
+                secret=new_password.encode(),
+                salt=new_salt,
+                time_cost=3,
+                memory_cost=65536,
+                parallelism=4,
+                hash_len=32,
+                type=low_level.Type.ID
+            )
+
+            conn = sqlite3.connect(self.db_path)
+            conn.execute(f"PRAGMA key = \"x'{self.encryption_key.hex()}'\"")
+
+            # 🔐 Proper re-encryption
+            conn.execute(f"PRAGMA rekey = \"x'{new_key.hex()}'\"")
+            conn.close()
+
+            self.salt = new_salt
+            self.master_hash = new_master_hash
+            self.encryption_key = new_key
+
+            BASE_DIR = Path(__file__).resolve().parent
+            METADATA_PATH = BASE_DIR / "vaults" / f"{self.name}.json"
+
+            metadata = {
+                "name": self.name,
+                "salt": new_salt.hex(),
+                "master_hash": new_master_hash,
+                "db": str(self.db_path)
+            }
+
+            with open(METADATA_PATH, "w") as f:
+                json.dump(metadata, f, indent=4)
+
+            return True
+
+        except Exception as e:
+            print(f"Password change failed: {e}")
+            return False
