@@ -161,6 +161,7 @@ class Vault:
         ph = PasswordHasher()
         try:
             ph.verify(self.master_hash, master_key)
+            self.generate_encryption_key(master_key)
             self.is_locked = False
             return True
         except VerifyMismatchError:

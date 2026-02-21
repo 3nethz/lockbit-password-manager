@@ -76,8 +76,13 @@ class PasswordManagerApp(ctk.CTk):
         try:
             self.vault = Vault(vault_name)
             self.vault.create(password)
-            self.show_success(f"Vault '{vault_name}' created successfully!")
-            self.show_main_screen()
+            # Unlock the vault after creation
+            if self.vault.unlock(password):
+                self.password_manager = PasswordManager(self.vault)
+                self.show_success(f"Vault '{vault_name}' created successfully!")
+                self.show_main_screen()
+            else:
+                self.show_error("Failed to unlock newly created vault!")
         except ValueError as e:
             self.show_error(str(e))
 
@@ -382,10 +387,14 @@ class PasswordManagerApp(ctk.CTk):
         cancel_btn.pack(pady=5)
 
     def add_password_dialog(self) -> None:
-        # Create add window
+        # Create add window as modal so it stays open
         add_window = ctk.CTkToplevel(self)
         add_window.title("Add New Password")
         add_window.geometry("400x500")
+        add_window.transient(self)
+        add_window.grab_set()
+        add_window.protocol("WM_DELETE_WINDOW", add_window.destroy)
+        add_window.after(100, add_window.focus_set)
         
         # Title
         ctk.CTkLabel(add_window, text="Title:").pack(pady=5)
