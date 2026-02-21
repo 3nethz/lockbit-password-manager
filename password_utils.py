@@ -92,7 +92,3 @@ def check_password_strength(password: str) -> dict:
         "feedback": feedback
     }
     
-
-
-res = check_password_strength("JHKJ213asdsaH!@#*@!&#1231")
-print(res)
