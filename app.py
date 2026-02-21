@@ -1,3 +1,4 @@
+import tkinter as tk
 import customtkinter as ctk
 from vault import Vault
 from pathlib import Path
@@ -7,6 +8,8 @@ import pyperclip
 from password_record import PasswordRecord
 from typing import Optional
 from PIL import Image
+from password_utils import check_password_strength
+from datetime import datetime
 
 class ToolTip:
     """A clean, modern tooltip for CustomTkinter widgets."""
@@ -252,11 +255,13 @@ class PasswordManagerApp(ctk.CTk):
         notes_entry = self._create_form_field(content_frame, "Notes (optional)", value=record.notes or "" if record else "", height=80)
 
         def _save():
+            # strip whitespace out of URL input before storing
+            raw_url = url_entry.get().strip()
             new_rec = PasswordRecord(
                 title=title_entry.get(),
                 username=username_entry.get(),
                 password=password_entry.get(),
-                url=url_entry.get() or None,
+                url=raw_url or None,
                 notes=notes_entry.get("1.0", "end-1c") or None,
             )
             try:
@@ -287,32 +292,81 @@ class PasswordManagerApp(ctk.CTk):
         login_container = ctk.CTkFrame(self, fg_color="transparent")
         login_container.place(relx=0.5, rely=0.5, anchor="center")
         
-        login_frame = ctk.CTkFrame(login_container, fg_color=self.surface_color, corner_radius=15)
+        # Set a fixed width so it doesn't stretch weirdly on large screens
+        login_frame = ctk.CTkFrame(login_container, fg_color=self.surface_color, corner_radius=15, width=400)
         login_frame.pack(fill="both", expand=True, padx=20, pady=20)
         
+        # --- App Icon & Typography ---
+        icon_label = ctk.CTkLabel(
+            login_frame, 
+            text="🔐", # You can replace this with a CTkImage later!
+            font=("Segoe UI", 48)
+        )
+        icon_label.pack(pady=(30, 5))
+
         title = ctk.CTkLabel(
             login_frame, 
             text="Secure Vault", 
             font=("Segoe UI", 28, "bold"),
             text_color=self.text_primary
         )
-        title.pack(pady=(30, 20))
+        title.pack(pady=(0, 5))
         
+        subtitle = ctk.CTkLabel(
+            login_frame, 
+            text="Enter your credentials to continue", 
+            font=("Segoe UI", 14),
+            text_color=self.text_secondary
+        )
+        subtitle.pack(pady=(0, 25))
+        
+        # --- Inputs ---
         self.vault_name_entry = self._create_form_field(login_frame, "Vault Name")
-        self.master_password_entry = self._create_form_field(login_frame, "Master Password", show="*")
         
+        # Custom Master Password Field with Inline Toggle
+        pwd_container = ctk.CTkFrame(login_frame, fg_color="transparent")
+        pwd_container.pack(fill="x", pady=(0, 10), padx=20)
+        
+        ctk.CTkLabel(pwd_container, text="Master Password", font=("Segoe UI", 13, "bold"), 
+                     text_color=self.text_secondary).pack(anchor="w", pady=(0, 2))
+                     
+        input_group = ctk.CTkFrame(pwd_container, fg_color="transparent")
+        input_group.pack(fill="x")
+        
+        self.master_password_entry = ctk.CTkEntry(
+            input_group, show="*", font=("Segoe UI", 14), height=38,
+            fg_color=self.input_bg, border_color=self.border_color, corner_radius=6, text_color=self.text_primary
+        )
+        self.master_password_entry.pack(side="left", fill="x", expand=True, padx=(0, 5))
+        
+        def toggle_login_pwd():
+            current_show = self.master_password_entry.cget("show")
+            self.master_password_entry.configure(show="" if current_show == "*" else "*")
+            
+        toggle_btn = ctk.CTkButton(
+            input_group, text="👁", width=38, height=38, fg_color=self.input_bg, 
+            hover_color=self.border_color, text_color=self.text_secondary, command=toggle_login_pwd
+        )
+        toggle_btn.pack(side="right")
+
+        # --- Button Hierarchy ---
         button_frame = ctk.CTkFrame(login_frame, fg_color="transparent")
-        button_frame.pack(pady=(20, 30), padx=20, fill="x")
+        button_frame.pack(pady=(15, 30), padx=20, fill="x")
         
-        create_btn = self._create_button(button_frame, "Create Vault", self.create_vault)
-        create_btn.pack(side="left", expand=True, fill="x", padx=(0, 5))
-        
+        # Primary Action (Big, bold, colored)
         unlock_btn = self._create_button(button_frame, "Unlock Vault", self.unlock_vault)
-        unlock_btn.pack(side="right", expand=True, fill="x", padx=(5, 0))
-        self.vault_name_entry.focus()
+        unlock_btn.pack(fill="x", pady=(0, 10))
         
-        # Bind the Enter key to the unlock function
-        # Using lambda e: to catch the event argument that bind passes
+        # Secondary Action (Ghost button, blends in until hovered)
+        create_btn = ctk.CTkButton(
+            button_frame, text="Create New Vault", font=("Segoe UI", 14, "bold"),
+            fg_color="transparent", hover_color=self.input_bg, text_color=self.text_secondary,
+            command=self.create_vault, height=38
+        )
+        create_btn.pack(fill="x")
+
+        # --- Focus Management ---
+        self.vault_name_entry.focus()
         self.master_password_entry.bind("<Return>", lambda e: self.unlock_vault())
         self.vault_name_entry.bind("<Return>", lambda e: self.master_password_entry.focus())
 
@@ -383,6 +437,10 @@ class PasswordManagerApp(ctk.CTk):
         lock_btn = self._create_button(top_frame, "Lock Vault", self.lock_vault, width=100)
         lock_btn.pack(side="right", padx=20, pady=15)
         
+        # ADD THIS - Settings button
+        settings_btn = self._create_button(top_frame, "⚙ Settings", self.show_settings, width=100)
+        settings_btn.pack(side="right", padx=(0, 10), pady=15)
+        
         # Toolbar (Search & Add)
         toolbar = ctk.CTkFrame(self, fg_color="transparent")
         toolbar.pack(fill="x", padx=20, pady=(20, 10))
@@ -403,9 +461,14 @@ class PasswordManagerApp(ctk.CTk):
         search_btn = self._create_button(toolbar, "Search", self.search_passwords, width=100)
         search_btn.pack(side="left", padx=(0, 10))
 
+        # button to clear search / show all passwords (hidden until a search is active)
+        self.show_all_btn = self._create_button(toolbar, "Show All", self.show_all_passwords, width=100)
+        # do not pack yet; will be managed in search_passwords
+
         add_btn = self._create_button(toolbar, "+ Add Password", self.add_password_dialog, width=140)
         add_btn.pack(side="right")
         
+
         # List Container
         self.password_list_frame = ctk.CTkScrollableFrame(
             self,
@@ -413,12 +476,77 @@ class PasswordManagerApp(ctk.CTk):
             corner_radius=0
         )
         self.password_list_frame.pack(fill="both", expand=True, padx=15, pady=5)
+
+        # Column headers – placed inside scrollable frame so they align with rows
+        # Column headers inside the scrollable frame
+        self.header_frame = ctk.CTkFrame(self.password_list_frame, fg_color=self.surface_color, corner_radius=0, height=30)
+        self.header_frame.pack(fill="x", padx=5, pady=(5,0))
+        self.header_frame.pack_propagate(False)
+
+        self.header_frame.grid_columnconfigure(0, weight=3, uniform="col")
+        self.header_frame.grid_columnconfigure(1, weight=5, uniform="col")
+        self.header_frame.grid_columnconfigure(2, weight=0, minsize=120)
+
+        ctk.CTkLabel(
+            self.header_frame, text="Title", font=("Segoe UI", 12, "bold"), 
+            text_color=self.text_secondary, anchor="w"
+        ).grid(row=0, column=0, padx=(15,10), sticky="ew")
+
+        ctk.CTkLabel(
+            self.header_frame, text="Username", font=("Segoe UI", 12, "bold"), 
+            text_color=self.text_secondary, anchor="w"
+        ).grid(row=0, column=1, padx=5, sticky="ew")
+        # actions column intentionally left blank
         
+        # Footer showing overall stats (count and last updated)
+        footer = ctk.CTkFrame(self, fg_color=self.surface_color, height=40)
+        footer.pack(fill="x", padx=15, pady=(0,10))
+        footer.pack_propagate(False)
+
+        self.status_count_label = ctk.CTkLabel(
+            footer,
+            text="",
+            font=("Segoe UI", 12),
+            text_color=self.text_secondary,
+            anchor="w"
+        )
+        self.status_count_label.pack(side="left", padx=(10,0))
+
+        self.status_updated_label = ctk.CTkLabel(
+            footer,
+            text="",
+            font=("Segoe UI", 12),
+            text_color=self.text_secondary,
+            anchor="e"
+        )
+        self.status_updated_label.pack(side="right", padx=(0,10))
+
         self.load_passwords()
+        # search status label: shows result count & query when active
+        self.search_status_label = ctk.CTkLabel(
+            self,
+            text="",
+            font=("Segoe UI", 12),
+            text_color=self.text_secondary
+        )
+        self.search_status_label.pack(fill="x", padx=20, pady=(0,5))
+
+        # begin periodic status refresh (updates relative time every minute)
+        self._start_status_timer()
 
     def _render_passwords(self, passwords) -> None:
+        # keep latest list for refreshing status later
+        self.current_passwords = passwords
+
         for widget in self.password_list_frame.winfo_children():
+            # keep header intact
+            if hasattr(self, 'header_frame') and widget is self.header_frame:
+                continue
             widget.destroy()
+
+        # Update status labels at end of method; prepare defaults now
+        count_text = "0 passwords stored"
+        updated_text = ""
 
         if not passwords:
             empty_frame = ctk.CTkFrame(self.password_list_frame, fg_color="transparent")
@@ -434,44 +562,98 @@ class PasswordManagerApp(ctk.CTk):
             subtext_label = ctk.CTkLabel(empty_frame, text="Click '+ Add Password' to get started.", 
                                          font=("Segoe UI", 14), text_color=self.border_color)
             subtext_label.pack()
-            return
+        else:
+            # render each row
+            for password in passwords:
+                self._create_password_row(password)
 
-        for password in passwords:
-            self._create_password_row(password)
+            # compute summary information
+            count_text = f"{len(passwords)} password{'s' if len(passwords) != 1 else ''} stored"
+            updated_text = self._compute_relative_update(passwords)
+
+        # finally update the labels if they exist
+        if hasattr(self, 'status_count_label'):
+            self.status_count_label.configure(text=count_text)
+        if hasattr(self, 'status_updated_label'):
+            self.status_updated_label.configure(text=updated_text)
 
     def load_passwords(self) -> None:
         passwords = self.password_manager.get_all_passwords()
         self._render_passwords(passwords)
 
+    def _compute_relative_update(self, passwords):
+        """Return a human-friendly delta string for the newest password."""
+        if not passwords:
+            return ""
+        latest = max((p.last_modified_at or p.created_at) for p in passwords)
+        delta = datetime.now() - latest
+        if delta.days >= 1:
+            return f"Last updated: {delta.days} day{'s' if delta.days != 1 else ''} ago"
+        elif delta.seconds >= 3600:
+            hours = delta.seconds // 3600
+            return f"Last updated: {hours} hour{'s' if hours != 1 else ''} ago"
+        elif delta.seconds >= 60:
+            mins = delta.seconds // 60
+            return f"Last updated: {mins} minute{'s' if mins != 1 else ''} ago"
+        else:
+            return "Last updated: just now"
+
+
     def _create_password_row(self, password) -> None:
-            # 1. Create the main container for the row
+            # visually delineate each row with a subtle border
             pass_frame = ctk.CTkFrame(
                 self.password_list_frame,
                 fg_color=self.surface_color,
                 corner_radius=8,
-                height=50
+                border_width=1,
+                border_color=self.border_color,
+                height=70
             )
             pass_frame.pack(fill="x", padx=5, pady=4)
-            pass_frame.pack_propagate(False) # Forces the frame to respect the height=50
+            pass_frame.pack_propagate(False)
+
+            # right-click context menu for convenience
+            menu = tk.Menu(self, tearoff=0)
+            menu.add_command(label="Copy password", command=lambda p=password: self.copy_to_clipboard(p.password))
+            menu.add_command(label="Copy username", command=lambda p=password: self.copy_to_clipboard(p.username))
+            menu.add_separator()
+            menu.add_command(label="Edit", command=lambda p=password: self.edit_password(p))
+            menu.add_command(label="Delete", command=lambda p=password: self.delete_password(p))
+
+            def show_menu(event, m=menu):
+                try:
+                    m.tk_popup(event.x_root, event.y_root)
+                finally:
+                    m.grab_release()
+
+            # bind row itself and all direct children so click area covers entire width
+            pass_frame.bind("<Button-3>", show_menu)
+            def bind_to_children(widget):
+                for child in widget.winfo_children():
+                    child.bind("<Button-3>", show_menu)
+                    bind_to_children(child)
+            # schedule binding after children are created (later in this method)
+            attach_menu_to_frame = bind_to_children
 
             # --- THE GRID MAGIC ---
-            # Divide the frame into 3 columns using weights
-            pass_frame.grid_columnconfigure(0, weight=3)  # Title gets ~30% of the stretchable space
-            pass_frame.grid_columnconfigure(1, weight=5)  # Username gets ~50% of the stretchable space
-            pass_frame.grid_columnconfigure(2, weight=0)  # Actions get fixed width (0 weight = no stretching)
+            # The 'uniform="col"' argument forces the columns to strictly align 
+            # based on weights across all independent frames, ignoring text length.
+            pass_frame.grid_columnconfigure(0, weight=3, uniform="col")  
+            pass_frame.grid_columnconfigure(1, weight=5, uniform="col")  
+            pass_frame.grid_columnconfigure(2, weight=0, minsize=120)  # Fixed width for the 3 buttons
 
             # 2. Title (Column 0)
             title_label = ctk.CTkLabel(
                 pass_frame, 
                 text=password.title, 
-                font=("Segoe UI", 15, "bold"),
+                font=("Segoe UI", 16, "bold"),
                 text_color=self.text_primary,
-                anchor="w" # Align text to the West (left)
+                anchor="w"
             )
-            # sticky="ew" stretches the label East-West to fill its entire column cell
-            title_label.grid(row=0, column=0, padx=(15, 10), pady=10, sticky="ew")
+            # Add rowspan=2 so it spans perfectly beside the stacked username & date
+            title_label.grid(row=0, column=0, rowspan=2, padx=(15, 10), pady=10, sticky="ew")
 
-            # 3. Username (Column 1)
+            # 3. Username (Column 1, Row 0)
             username_label = ctk.CTkLabel(
                 pass_frame, 
                 text=password.username,
@@ -479,53 +661,59 @@ class PasswordManagerApp(ctk.CTk):
                 text_color=self.text_secondary,
                 anchor="w"
             )
-            username_label.grid(row=0, column=1, padx=10, pady=10, sticky="ew")
+            # Tweak the bottom padding so it sits closer to the date
+            username_label.grid(row=0, column=1, padx=10, pady=(12, 0), sticky="ew")
 
-            # 4. Action Buttons Container (Column 2)
+            # 4. Date Info (Column 1, Row 1)
+            # Ensure we have a default creation date if the object is older and missing it
+            try:
+                date_text = f"Created: {password.created_at.strftime('%b %d, %Y')}"
+                if hasattr(password, 'last_modified_at') and password.last_modified_at and password.last_modified_at != password.created_at:
+                    date_text += f"  •  Modified: {password.last_modified_at.strftime('%b %d, %Y')}"
+            except AttributeError:
+                date_text = "Legacy entry"
+
+            date_label = ctk.CTkLabel(
+                pass_frame,
+                text=date_text,
+                font=("Segoe UI", 11),
+                text_color=self.border_color,
+                anchor="w"
+            )
+            date_label.grid(row=1, column=1, padx=10, pady=(0, 12), sticky="ew")
+
+            # 5. Action Buttons (Column 2)
             actions_frame = ctk.CTkFrame(pass_frame, fg_color="transparent")
-            # sticky="e" pushes this entire container to the far right edge (East)
-            actions_frame.grid(row=0, column=2, padx=(10, 15), pady=10, sticky="e")
-
-            # --- Add the Action Icons ---
-            # Note: We use .pack() inside the actions_frame because we just want 
-            # the buttons sitting side-by-side naturally.
+            # Add rowspan=2 here as well to center the buttons vertically
+            actions_frame.grid(row=0, column=2, rowspan=2, padx=(10, 15), pady=10, sticky="e")
 
             view_btn = ctk.CTkButton(
-                actions_frame, 
-                text="👁", 
-                width=30, height=30,
-                font=("Segoe UI", 16),
-                fg_color="transparent", 
-                hover_color=self.input_bg, 
-                text_color=self.text_secondary,
-                command=lambda p=password: self.view_password(p)
+                actions_frame, text="👁", width=30, height=30,
+                font=("Segoe UI", 16), fg_color="transparent", hover_color=self.input_bg, 
+                text_color=self.text_secondary, command=lambda p=password: self.view_password(p)
             )
             view_btn.pack(side="left", padx=2)
+            ToolTip(view_btn, "View password details")
 
             edit_btn = ctk.CTkButton(
-                actions_frame, 
-                text="✎", 
-                width=30, height=30,
-                font=("Segoe UI", 18),
-                fg_color="transparent", 
-                hover_color=self.input_bg, 
-                text_color=self.text_secondary,
-                command=lambda p=password: self.edit_password(p)
+                actions_frame, text="✎", width=30, height=30,
+                font=("Segoe UI", 18), fg_color="transparent", hover_color=self.input_bg, 
+                text_color=self.text_secondary, command=lambda p=password: self.edit_password(p)
             )
             edit_btn.pack(side="left", padx=2)
+            ToolTip(edit_btn, "Edit this password")
 
             delete_btn = ctk.CTkButton(
-                actions_frame, 
-                text="🗑", 
-                width=30, height=30,
-                font=("Segoe UI", 16),
-                fg_color="transparent", 
-                hover_color="#4A1C1C", # Subtle dark red on hover
-                text_color="#EF4444",  # Red icon
-                command=lambda p=password: self.delete_password(p)
+                actions_frame, text="🗑", width=30, height=30,
+                font=("Segoe UI", 16), fg_color="transparent", hover_color="#4A1C1C", 
+                text_color="#EF4444", command=lambda p=password: self.delete_password(p)
             )
             delete_btn.pack(side="left", padx=2)
+            ToolTip(delete_btn, "Delete this password")
             
+            # ensure context menu works when right-clicking any sub-widget
+            attach_menu_to_frame(pass_frame)
+
     def view_password(self, password_record) -> None:
         view_window = self._create_modal_window(f"View: {password_record.title}")
         content_frame = self._create_content_frame(view_window)
@@ -571,6 +759,10 @@ class PasswordManagerApp(ctk.CTk):
 
         add_detail_row("Title:", password_record.title)
         add_detail_row("Username:", password_record.username)
+        # show URL row only when value provided
+        if password_record.url:
+            add_detail_row("URL:", password_record.url)
+
         # custom inline password field with toggle and copy
         pwd_container = ctk.CTkFrame(content_frame, fg_color="transparent")
         pwd_container.pack(fill="x", pady=8)
@@ -595,15 +787,14 @@ class PasswordManagerApp(ctk.CTk):
         toggle_btn = ctk.CTkButton(input_group, text="👁", width=30, fg_color="transparent", 
                                    hover_color=self.input_bg, text_color=self.text_secondary, command=toggle_password)
         toggle_btn.pack(side="left", padx=2)
+        ToolTip(toggle_btn, "Show/Hide password")
 
         # Inline Copy Button
         copy_btn = ctk.CTkButton(input_group, text="📋", width=30, fg_color="transparent", 
                                  hover_color=self.input_bg, text_color=self.text_secondary, 
                                  command=lambda: self.copy_to_clipboard(password_record.password))
         copy_btn.pack(side="left", padx=2)
-
-        if password_record.url:
-            add_detail_row("URL:", password_record.url)
+        ToolTip(copy_btn, "Copy password to clipboard")
         if password_record.notes:
             add_detail_row("Notes:", password_record.notes)
         
@@ -772,9 +963,35 @@ class PasswordManagerApp(ctk.CTk):
         )
 
     def search_passwords(self) -> None:
-        search_term = self.search_entry.get()
-        passwords = self.password_manager.get_password(search_term) if search_term else self.password_manager.get_all_passwords()
+        search_term = self.search_entry.get().strip()
+        if search_term:
+            passwords = self.password_manager.get_password(search_term)
+            # show the "show all" button and status message (only pack if not already visible)
+            if not self.show_all_btn.winfo_ismapped():
+                self.show_all_btn.pack(side="left", padx=(0, 10))
+            count = len(passwords)
+            if count:
+                self.search_status_label.configure(
+                    text=f"Found {count} result{'s' if count != 1 else ''} for '{search_term}'"
+                )
+            else:
+                self.search_status_label.configure(
+                    text=f"No results for '{search_term}'"
+                )
+        else:
+            passwords = self.password_manager.get_all_passwords()
+            # hide search-specific UI
+            self.search_status_label.configure(text="")
+            self.show_all_btn.pack_forget()
+
         self._render_passwords(passwords)
+
+    def show_all_passwords(self) -> None:
+        # clear search field and restore full list
+        self.search_entry.delete(0, "end")
+        self.search_status_label.configure(text="")
+        self.show_all_btn.pack_forget()
+        self.load_passwords()
 
     def lock_vault(self) -> None:
         if self.vault:
@@ -782,6 +999,249 @@ class PasswordManagerApp(ctk.CTk):
             self.vault = None
             self.password_manager = None
         self.show_login_screen()
+
+    # -----------------------------------------------------------
+    # Settings dialog and related actions
+    # -----------------------------------------------------------
+    def show_settings(self) -> None:
+        settings_window = self._create_modal_window("Settings")
+        settings_window.geometry("500x400")
+        content_frame = self._create_content_frame(settings_window)
+        
+        # Header
+        ctk.CTkLabel(
+            content_frame,
+            text="Vault Settings",
+            font=("Segoe UI", 20, "bold"),
+            text_color=self.text_primary
+        ).pack(pady=(10, 20))
+        
+        # Settings sections
+        # 1. Change Master Password
+        change_pw_frame = ctk.CTkFrame(content_frame, fg_color="transparent")
+        change_pw_frame.pack(fill="x", pady=10, padx=20)
+        
+        ctk.CTkLabel(
+            change_pw_frame,
+            text="Security",
+            font=("Segoe UI", 14, "bold"),
+            text_color=self.text_secondary
+        ).pack(anchor="w", pady=(0, 10))
+        
+        change_pw_btn = self._create_button(
+            change_pw_frame,
+            "Change Master Password",
+            lambda: self.change_master_password(settings_window)
+        )
+        change_pw_btn.pack(fill="x")
+        
+        # 2. Export Vault
+        export_frame = ctk.CTkFrame(content_frame, fg_color="transparent")
+        export_frame.pack(fill="x", pady=10, padx=20)
+        
+        ctk.CTkLabel(
+            export_frame,
+            text="Data",
+            font=("Segoe UI", 14, "bold"),
+            text_color=self.text_secondary
+        ).pack(anchor="w", pady=(0, 10))
+        
+        export_btn = self._create_button(export_frame, "Export Vault", self.export_vault)
+        export_btn.pack(fill="x")
+        
+        # 3. About
+        about_frame = ctk.CTkFrame(content_frame, fg_color="transparent")
+        about_frame.pack(fill="x", pady=10, padx=20)
+        
+        ctk.CTkLabel(
+            about_frame,
+            text="About",
+            font=("Segoe UI", 14, "bold"),
+            text_color=self.text_secondary
+        ).pack(anchor="w", pady=(0, 10))
+        
+        about_btn = self._create_button(about_frame, "About Password Manager", self.show_about)
+        about_btn.pack(fill="x")
+        
+        # Close button
+        close_btn = self._create_button(settings_window, "Close", settings_window.destroy)
+        close_btn.pack(pady=20)
+
+        self._auto_size_window(settings_window)
+
+    def change_master_password(self, parent_window) -> None:
+        change_pw_window = self._create_modal_window("Change Master Password")
+        content_frame = self._create_content_frame(change_pw_window)
+        
+        ctk.CTkLabel(
+            content_frame,
+            text="Change Master Password",
+            font=("Segoe UI", 18, "bold"),
+            text_color=self.text_primary
+        ).pack(pady=(10, 20))
+        
+        old_pw_entry = self._create_form_field(content_frame, "Current Password", show="*")
+        new_pw_entry = self._create_form_field(content_frame, "New Password", show="*")
+        confirm_pw_entry = self._create_form_field(content_frame, "Confirm New Password", show="*")
+        
+        def save_new_password():
+            old_pw = old_pw_entry.get()
+            new_pw = new_pw_entry.get()
+            confirm_pw = confirm_pw_entry.get()
+            
+            # Validations
+            if not old_pw or not new_pw or not confirm_pw:
+                self.show_error("All fields are required!")
+                return
+            
+            if new_pw != confirm_pw:
+                self.show_error("New passwords don't match!")
+                return
+            
+            if old_pw == new_pw:
+                self.show_error("New password must be different from current password!")
+                return
+            
+            # Check password strength
+            from password_utils import check_password_strength
+            strength = check_password_strength(new_pw)
+            if strength['score'] < 3:
+                response = CTkMessagebox(
+                    title="Weak Password",
+                    message=f"Password strength: {strength['strength']}\n\nContinue anyway?",
+                    icon="warning",
+                    option_1="Cancel",
+                    option_2="Continue"
+                )
+                if response.get() != "Continue":
+                    return
+            
+            # Change password
+            try:
+                if self.vault.change_master_password(old_pw, new_pw):
+                    self.show_success("Master password changed successfully!")
+                    change_pw_window.destroy()
+                    parent_window.destroy()
+                else:
+                    self.show_error("Current password is incorrect!")
+            except Exception as e:
+                self.show_error(f"Failed to change password: {e}")
+        
+        save_btn = self._create_button(content_frame, "Change Password", save_new_password)
+        save_btn.pack(pady=20)
+        
+        cancel_btn = self._create_button(content_frame, "Cancel", change_pw_window.destroy)
+        cancel_btn.pack(pady=(0, 20))
+        
+        self._auto_size_window(change_pw_window)
+
+    def export_vault(self) -> None:
+        from tkinter import filedialog
+        import json
+        
+        # Ask where to save
+        filepath = filedialog.asksaveasfilename(
+            defaultextension=".json",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")]
+        )
+        
+        if not filepath:
+            return
+        
+        try:
+            passwords = self.password_manager.get_all_passwords()
+            export_data = {
+                "vault_name": self.vault.name,
+                "exported_at": datetime.now().isoformat(),
+                "passwords": [
+                    {
+                        "title": p.title,
+                        "username": p.username,
+                        "password": p.password,  # WARNING: Plain text export!
+                        "url": p.url,
+                        "notes": p.notes
+                    }
+                    for p in passwords
+                ]
+            }
+            
+            with open(filepath, 'w') as f:
+                json.dump(export_data, f, indent=2)
+            
+            self.show_success(f"Vault exported to {filepath}")
+        except Exception as e:
+            self.show_error(f"Export failed: {e}")
+
+    def show_about(self) -> None:
+        about_window = self._create_modal_window("About")
+        content_frame = self._create_content_frame(about_window)
+        
+        ctk.CTkLabel(
+            content_frame,
+            text="Password Manager",
+            font=("Segoe UI", 24, "bold"),
+            text_color=self.text_primary
+        ).pack(pady=(20, 5))
+        
+        ctk.CTkLabel(
+            content_frame,
+            text="Version 1.0.0",
+            font=("Segoe UI", 14),
+            text_color=self.text_secondary
+        ).pack(pady=5)
+        
+        ctk.CTkLabel(
+            content_frame,
+            text="A secure, local password manager\nbuilt with Python",
+            font=("Segoe UI", 12),
+            text_color=self.text_secondary,
+            justify="center"
+        ).pack(pady=20)
+        
+        ctk.CTkLabel(
+            content_frame,
+            text="Features:",
+            font=("Segoe UI", 13, "bold"),
+            text_color=self.text_primary
+        ).pack(anchor="w", padx=40, pady=(10, 5))
+        
+        features = [
+            "• Argon2 password hashing",
+            "• SQLCipher database encryption",
+            "• Strong password generation",
+            "• Local-only storage"
+        ]
+        
+        for feature in features:
+            ctk.CTkLabel(
+                content_frame,
+                text=feature,
+                font=("Segoe UI", 12),
+                text_color=self.text_secondary,
+                anchor="w"
+            ).pack(anchor="w", padx=60, pady=2)
+        
+        close_btn = self._create_button(about_window, "Close", about_window.destroy)
+        close_btn.pack(pady=20)
+        
+        self._auto_size_window(about_window)
+
+    def _refresh_status(self):
+        """Periodically update status labels without reloading all rows."""
+        if hasattr(self, 'current_passwords'):
+            # count doesn't change here, only relative time
+            updated_text = self._compute_relative_update(self.current_passwords)
+            if hasattr(self, 'status_updated_label'):
+                self.status_updated_label.configure(text=updated_text)
+        # schedule next tick
+        self.after(60000, self._refresh_status)
+
+    def _start_status_timer(self):
+        # cancel old timer if any; Tkinter has no id so rely on attribute
+        if hasattr(self, '_status_timer_running') and self._status_timer_running:
+            return
+        self._status_timer_running = True
+        self.after(60000, self._refresh_status)
 
 if __name__ == "__main__":
     app = PasswordManagerApp()
