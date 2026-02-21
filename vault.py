@@ -7,7 +7,6 @@ from argon2.exceptions import (
     VerifyMismatchError,
     HashingError
 )
-import json
 
 class Vault:
     def __init__(self,name:str):
@@ -33,10 +32,12 @@ class Vault:
         PRAGMA. The caller is responsible for using the connection within a
         ``with`` statement so that it is always closed safely.
         """
+        if not self.encryption_key:
+            raise RuntimeError("Encryption key not set")
+
         dbfile = path if path is not None else self.db_path
         conn = sqlite3.connect(dbfile)
-        if self.encryption_key:
-            conn.execute(f"PRAGMA key = \"x'{self.encryption_key.hex()}'\"")
+        conn.execute(f"PRAGMA key = \"x'{self.encryption_key.hex()}'\"")
         return conn
 
     def initialize_database(self,db_name:str):
@@ -186,6 +187,8 @@ class Vault:
             print("Incorrect master password")
         except Exception as e:
             print(f"Unlock failed: {e}")
+            self.lock()
+            return False
 
         self.encryption_key = None
         return False
@@ -235,8 +238,12 @@ class Vault:
             )
 
             with self._get_connection() as conn:
-                # 🔐 Proper re-encryption
                 conn.execute(f"PRAGMA rekey = \"x'{new_key.hex()}'\"")
+
+            test_conn = sqlite3.connect(self.db_path)
+            test_conn.execute(f"PRAGMA key = \"x'{new_key.hex()}'\"")
+            test_conn.execute("SELECT count(*) FROM sqlite_master;")
+            test_conn.close()
 
             self.salt = new_salt
             self.master_hash = new_master_hash
