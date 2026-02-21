@@ -24,6 +24,21 @@ class Vault:
         self.salt = None
         self.encryption_key = None
  
+    def _get_connection(self, path:Path=None):
+        """
+        Helper to open an encrypted sqlite3 connection.
+
+        If *path* is not provided the vault's current database path is used.
+        The encryption key (if available) is applied using the appropriate
+        PRAGMA. The caller is responsible for using the connection within a
+        ``with`` statement so that it is always closed safely.
+        """
+        dbfile = path if path is not None else self.db_path
+        conn = sqlite3.connect(dbfile)
+        if self.encryption_key:
+            conn.execute(f"PRAGMA key = \"x'{self.encryption_key.hex()}'\"")
+        return conn
+
     def initialize_database(self,db_name:str):
         """
         Initialize a SQLCipher database for the password records in the vault.
@@ -36,11 +51,9 @@ class Vault:
             db_name(str): The path of the database
         """
         try:
-            conn = sqlite3.connect(db_name)
-            cursor = conn.cursor()
-            key_hex = self.encryption_key.hex()
-            conn.execute(f"PRAGMA key = \"x'{key_hex}'\"")
-            cursor.execute('''
+            with self._get_connection(db_name) as conn:
+                cursor = conn.cursor()
+                cursor.execute('''
                            CREATE TABLE IF NOT EXISTS passwords(
                            id INTEGER PRIMARY KEY AUTOINCREMENT,
                            title TEXT NOT NULL,
@@ -52,16 +65,10 @@ class Vault:
                            last_modified_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                            )
                         ''')
-
-            conn.commit()
-            print(f"Database '{db_name}' initialized successfully.")
-
+                conn.commit()
+                print(f"Database '{db_name}' initialized successfully.")
         except sqlite3.Error as e:
             print(f"Error creating database: {e}")
-
-        finally:
-            if conn:
-                conn.close()
 
     def create_hash_from_master(self, key:str):
         """
@@ -169,13 +176,9 @@ class Vault:
             ph.verify(self.master_hash, master_key)
             self.generate_encryption_key(master_key)
 
-            conn = sqlite3.connect(self.db_path)
-            conn.execute(f"PRAGMA key = \"x'{self.encryption_key.hex()}'\"")
-
-            #test the key works
-            conn.execute("SELECT count(*) FROM sqlite_master;")
-            conn.close()
-
+            with self._get_connection() as conn:
+                # test the key works
+                conn.execute("SELECT count(*) FROM sqlite_master;")
             self.is_locked = False
             return True
 
@@ -231,12 +234,9 @@ class Vault:
                 type=low_level.Type.ID
             )
 
-            conn = sqlite3.connect(self.db_path)
-            conn.execute(f"PRAGMA key = \"x'{self.encryption_key.hex()}'\"")
-
-            # 🔐 Proper re-encryption
-            conn.execute(f"PRAGMA rekey = \"x'{new_key.hex()}'\"")
-            conn.close()
+            with self._get_connection() as conn:
+                # 🔐 Proper re-encryption
+                conn.execute(f"PRAGMA rekey = \"x'{new_key.hex()}'\"")
 
             self.salt = new_salt
             self.master_hash = new_master_hash

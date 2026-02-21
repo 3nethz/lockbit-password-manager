@@ -53,19 +53,16 @@ class PasswordManager:
             sqlite3.Error: If there is a database error while inserting.
         """
         self._check_unlocked()
-        conn = self._get_connection()
         try:
-            conn.execute('''
-                INSERT INTO passwords (title, username, password, url, notes)
-                VALUES (?, ?, ?, ?, ?)
-            ''', (password_record.title, password_record.username, 
-                password_record.password, password_record.url, 
-                password_record.notes))
-            conn.commit()
+            with self._get_connection() as conn:
+                conn.execute('''
+                    INSERT INTO passwords (title, username, password, url, notes)
+                    VALUES (?, ?, ?, ?, ?)
+                ''', (password_record.title, password_record.username, 
+                    password_record.password, password_record.url, 
+                    password_record.notes))
         except sqlite3.Error as e:
             print(f"Error adding password: {e}")
-        finally:
-            conn.close()
 
     def get_password(self, title:str) -> PasswordRecord:
         """
@@ -87,20 +84,18 @@ class PasswordManager:
             sqlite3.Error: If there is a database error.
         """
         self._check_unlocked()
-        conn = self._get_connection()
         try:
-            cursor = conn.execute('''
-            SELECT id, title, username, password, URL AS url, notes, created_at, last_modified_at
-            FROM passwords
-            WHERE title LIKE ?''',(f"%{title}%",))
+            with self._get_connection() as conn:
+                cursor = conn.execute('''
+                SELECT id, title, username, password, URL AS url, notes, created_at, last_modified_at
+                FROM passwords
+                WHERE title LIKE ?''',(f"%{title}%",))
 
-            rows = cursor.fetchall()
-            return [PasswordRecord.from_dict(dict(row)) for row in rows]
+                rows = cursor.fetchall()
+                return [PasswordRecord.from_dict(dict(row)) for row in rows]
         except sqlite3.Error as e:
             print(f"Error getting password: {e}")
             return []
-        finally:
-            conn.close()
 
     def update_password(self, record_id, updated_record:PasswordRecord):
         """
@@ -123,23 +118,20 @@ class PasswordManager:
             sqlite3.Error: If a database error occurs during the update.
         """
         self._check_unlocked()
-        conn = self._get_connection()
         try:
-            conn.execute('''
-                    UPDATE passwords
-                    SET title = ?,
-                        username = ?,
-                        password = ?,
-                        url = ?,
-                        notes = ?,
-                        last_modified_at = CURRENT_TIMESTAMP
-                    WHERE id = ?
-                    ''',(updated_record.title, updated_record.username,updated_record.password, updated_record.url, updated_record.notes, record_id))
-            conn.commit()
+            with self._get_connection() as conn:
+                conn.execute('''
+                        UPDATE passwords
+                        SET title = ?,
+                            username = ?,
+                            password = ?,
+                            url = ?,
+                            notes = ?,
+                            last_modified_at = CURRENT_TIMESTAMP
+                        WHERE id = ?
+                        ''',(updated_record.title, updated_record.username,updated_record.password, updated_record.url, updated_record.notes, record_id))
         except sqlite3.Error as e:
             print(f"Error updating password: {e}")
-        finally:
-            conn.close()
 
     def delete_password(self, record_id):
         """
@@ -160,17 +152,14 @@ class PasswordManager:
             sqlite3.Error: If a database error occurs during deletion.
         """
         self._check_unlocked()
-        conn = self._get_connection()
         try:
-            conn.execute('''
-                        DELETE FROM passwords
-                        WHERE id = ?
-                        ''',(record_id,))
-            conn.commit()
+            with self._get_connection() as conn:
+                conn.execute('''
+                            DELETE FROM passwords
+                            WHERE id = ?
+                            ''',(record_id,))
         except sqlite3.Error as e:
             print(f"Error deleting password: {e}")
-        finally:
-            conn.close()
 
     def get_all_passwords(self):
         """
@@ -189,16 +178,14 @@ class PasswordManager:
             sqlite3.Error: If a database error occurs.
         """
         self._check_unlocked()
-        conn = self._get_connection()
         try:
-            cursor = conn.execute('''
-            SELECT id, title, username, password, URL AS url, notes, created_at, last_modified_at
-            FROM passwords
-            ''')
-            rows = cursor.fetchall()
-            return [PasswordRecord.from_dict(dict(row)) for row in rows]
+            with self._get_connection() as conn:
+                cursor = conn.execute('''
+                SELECT id, title, username, password, URL AS url, notes, created_at, last_modified_at
+                FROM passwords
+                ''')
+                rows = cursor.fetchall()
+                return [PasswordRecord.from_dict(dict(row)) for row in rows]
         except sqlite3.Error as e:
             print(f"Error getting passwords: {e}")
             return []
-        finally:
-            conn.close()
