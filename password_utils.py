@@ -1,6 +1,15 @@
 import secrets
 import string
 
+SAFE_PUNCT = "!@#$%^&*-_=+?"
+
+CHARSETS = {
+    "1": string.ascii_lowercase,
+    "2": string.ascii_uppercase,
+    "3": string.digits,
+    "4": SAFE_PUNCT
+}
+
 def generate_password(length=16, *choices:str):
     """
     Generate a strong password from given choices
@@ -9,29 +18,26 @@ def generate_password(length=16, *choices:str):
         length(int): length of the generated password
         choices(str): character type selections - "1" lowercase, "2" uppercase, "3" digits, "4" punctuation
     """
-    alphabet = ''
-    actions = {
-        "1": lambda x : x + string.ascii_lowercase,
-        "2": lambda x : x + string.ascii_uppercase,
-        "3": lambda x : x + string.digits,
-        "4": lambda x : x + string.punctuation
-    }
-
+    alphabet = ""
     selected = []
+
     for choice in set(choices):
-        if choice in actions:
-            alphabet = actions[choice](alphabet)
-            selected.append(secrets.choice(actions[choice]('')))
+        if choice in CHARSETS:
+            chars = CHARSETS[choice]
+            alphabet += chars
+            selected.append(secrets.choice(chars))
 
     if not alphabet:
-        alphabet = string.ascii_letters + string.digits + string.punctuation
+        alphabet = "".join(CHARSETS.values())
+
+    if length < len(selected):
+        raise ValueError("Length too small for selected character groups")
 
     remaining = length - len(selected)
-    selected += [secrets.choice(alphabet) for _ in range(remaining)]
+    selected.extend(secrets.choice(alphabet) for _ in range(remaining))
 
-    # Shuffle to avoid pattern
     secrets.SystemRandom().shuffle(selected)
-    return ''.join(selected)
+    return "".join(selected)
 
 def check_password_strength(password: str) -> dict:
     """
@@ -74,17 +80,17 @@ def check_password_strength(password: str) -> dict:
     else:
         feedback.append("Add numbers")
 
-    if any(c in string.punctuation for c in password):
+    if any(c in SAFE_PUNCT for c in password):
         score += 1
     else:
         feedback.append("Add special characters")
 
-    if score <= 2:
-        strength = "Weak"
-    elif score <= 4:
+    if score >= 5 and len(password) >= 12:
+        strength = "Strong"
+    elif score >= 3:
         strength = "Moderate"
     else:
-        strength = "Strong"
+        strength = "Weak"
 
     return {
         "score": score,
