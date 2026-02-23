@@ -1328,7 +1328,7 @@ class PasswordManagerApp(ctk.CTk):
             self._auto_lock_timer = None
 
         if self.vault and not self.vault.is_locked:
-            self._auto_lock_timer = self.after(30000, self._auto_lock)  # 5 minutes
+            self._auto_lock_timer = self.after(300000, self._auto_lock)  # 5 minutes
 
     def _auto_lock(self):
         if self.vault and not self.vault.is_locked:
