@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 """
-PyInstaller spec file for Password Manager application.
+PyInstaller spec file for Lockbit application.
 Build with: pyinstaller password_manager.spec
 """
 
@@ -25,7 +25,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],  # fixed typo from excludedimports
+    excludes=[],
     noarchive=False,
 )
 
@@ -37,7 +37,7 @@ exe = EXE(
     [],   # empty - binaries handled by COLLECT
     [],   # empty
     [],   # empty
-    name='PasswordManager',
+    name='Lockbit',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -53,5 +53,5 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name='PasswordManager'
+    name='Lockbit',
 )
