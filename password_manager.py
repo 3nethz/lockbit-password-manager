@@ -1,190 +1,334 @@
+"""
+Password Manager Module
+
+This module provides secure password management functionality using SQLCipher
+to store encrypted password records. It supports CRUD operations on password
+entries with automatic encryption/decryption via the vault's encryption key.
+
+Usage:
+    >>> from vault import Vault
+    >>> from password_record import PasswordRecord
+    >>> vault = Vault(db_path="vault.db", encryption_key=key)
+    >>> manager = PasswordManager(vault)
+    >>> manager.add_password(PasswordRecord(title="example", ...))
+
+Dependencies:
+    - sqlcipher3: For encrypted SQLite database access
+    - vault: Vault class for encryption key management
+    - password_record: PasswordRecord dataclass/model
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Generator, List, Optional
+
 from sqlcipher3 import dbapi2 as sqlite3
+
+# runtime imports
 from vault import Vault
 from password_record import PasswordRecord
 
+if TYPE_CHECKING:
+    # already imported above for type checking; keep aliases if needed
+    pass
+
+
+__all__ = ["PasswordManager", "VaultError"]
+
+
+# SQL Queries as constants for maintainability
+class _SQLQueries:
+    """SQL query constants for password operations."""
+    
+    INSERT_PASSWORD = """
+        INSERT INTO passwords (title, username, password, url, notes)
+        VALUES (?, ?, ?, ?, ?)
+    """
+    
+    SELECT_BY_TITLE = """
+        SELECT 
+            id, title, username, password, 
+            URL AS url, notes, created_at, last_modified_at
+        FROM passwords
+        WHERE title LIKE ?
+    """
+    
+    SELECT_ALL = """
+        SELECT 
+            id, title, username, password, 
+            URL AS url, notes, created_at, last_modified_at
+        FROM passwords
+        ORDER BY last_modified_at DESC
+    """
+    
+    UPDATE_PASSWORD = """
+        UPDATE passwords
+        SET title = ?,
+            username = ?,
+            password = ?,
+            url = ?,
+            notes = ?,
+            last_modified_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+    """
+    
+    DELETE_PASSWORD = """
+        DELETE FROM passwords
+        WHERE id = ?
+    """
+    
+    PRAGMA_KEY = 'PRAGMA key = "x\'{}\'"'
+
+
+class VaultError(Exception):
+    """Base exception for vault-related errors."""
+    pass
+
+
+class VaultLockedError(PermissionError):
+    """Raised when attempting to access a locked vault."""
+    
+    def __init__(self, message: str = "Vault is locked! Unlock it first.") -> None:
+        super().__init__(message)
+
+
+class DatabaseError(RuntimeError):
+    """Raised when a database operation fails."""
+    
+    def __init__(self, operation: str, original_error: Exception) -> None:
+        self.operation = operation
+        self.original_error = original_error
+        super().__init__(f"Failed to {operation}: {original_error}")
+
+
 class PasswordManager:
-    def __init__(self, vault: Vault):
-        self.vault = vault
-
-    def _get_connection(self) -> sqlite3.Connection:
+    """
+    Manages encrypted password records in a SQLCipher database.
+    
+    This class provides a high-level interface for CRUD operations on password
+    records, handling encryption/decryption automatically through the vault's
+    encryption key. All operations require the vault to be unlocked.
+    
+    Attributes:
+        vault: The Vault instance containing encryption keys and database path.
+    
+    Example:
+        >>> vault = Vault(db_path="passwords.db", encryption_key=b'key')
+        >>> manager = PasswordManager(vault)
+        >>> vault.unlock()
+        >>> record = PasswordRecord(title="GitHub", username="user", ...)
+        >>> manager.add_password(record)
+    """
+    
+    def __init__(self, vault: Vault) -> None:
         """
-        Create and return an encrypted SQLite database connection.
-
-        This method establishes a connection to the vault database using the
-        configured database path and applies the encryption key via PRAGMA.
-        The returned connection uses sqlite3.Row as the row factory to allow
-        dictionary-like access to query results.
-
-        Returns:
-            sqlite3.Connection: An active encrypted SQLite database connection.
+        Initialize the PasswordManager with a vault instance.
+        
+        Args:
+            vault: A Vault instance containing the database path and encryption
+                key configuration.
+        """
+        self.vault = vault
+    
+    @contextmanager
+    def _get_connection(self) -> Generator[sqlite3.Connection, None, None]:
+        """
+        Context manager for encrypted database connections.
+        
+        Establishes a connection to the vault database, applies the encryption
+        key, and configures the row factory for dictionary-like access.
+        Automatically closes the connection when exiting the context.
+        
+        Yields:
+            sqlite3.Connection: An active encrypted SQLite connection with
+                row_factory set to sqlite3.Row.
+        
+        Raises:
+            sqlite3.Error: If connection establishment or key application fails.
         """
         conn = sqlite3.connect(self.vault.db_path)
-        conn.execute(f"PRAGMA key = \"x'{self.vault.encryption_key.hex()}'\"")
-        conn.row_factory = sqlite3.Row
-        return conn
-
-    def _check_unlocked(self) -> None:
+        try:
+            key_hex = self.vault.encryption_key.hex()
+            conn.execute(_SQLQueries.PRAGMA_KEY.format(key_hex))
+            conn.row_factory = sqlite3.Row
+            yield conn
+        except sqlite3.Error:
+            conn.close()
+            raise
+        finally:
+            conn.close()
+    
+    def _ensure_unlocked(self) -> None:
         """
-        Ensure that the vault is unlocked before performing any operation.
-
-        This method verifies the lock state of the vault and raises an
-        exception if an operation is attempted while the vault is locked.
-
+        Verify that the vault is unlocked.
+        
         Raises:
-            PermissionError: If the vault is currently locked.
+            VaultLockedError: If the vault is currently locked.
         """
         if self.vault.is_locked:
-            raise PermissionError("Vault is locked! Unlock it first.")
+            raise VaultLockedError()
+    
+    def _execute_query(
+        self, 
+        query: str, 
+        parameters: tuple = (),
+        *,
+        fetch_all: bool = False
+    ) -> Optional[List[sqlite3.Row]]:
+        """
+        Execute a SQL query within a managed connection context.
         
-    def add_password(self, password_record:PasswordRecord) -> None:
+        Args:
+            query: The SQL query string to execute.
+            parameters: Query parameters as a tuple.
+            fetch_all: If True, fetch and return all results.
+        
+        Returns:
+            List of rows if fetch_all is True, None otherwise.
+        
+        Raises:
+            VaultLockedError: If the vault is locked.
+            DatabaseError: If query execution fails.
+        """
+        self._ensure_unlocked()
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.execute(query, parameters)
+                if fetch_all:
+                    return cursor.fetchall()
+                return None
+        except sqlite3.Error as e:
+            raise DatabaseError("execute query", e) from e
+    
+    def _rows_to_records(self, rows: List[sqlite3.Row]) -> List[PasswordRecord]:
+        """
+        Convert database rows to PasswordRecord instances.
+        
+        Args:
+            rows: List of sqlite3.Row objects from query results.
+        
+        Returns:
+            List of PasswordRecord instances.
+        """
+        return [PasswordRecord.from_dict(dict(row)) for row in rows]
+    
+    def add_password(self, password_record: PasswordRecord) -> None:
         """
         Add a new password record to the encrypted vault.
-
-        This method inserts a password record into the `passwords` table.
-        It ensures the vault is unlocked before performing the operation and
-        safely commits the transaction. The connection is always closed
-        after the operation.
-
+        
         Args:
-            password_record (PasswordRecord): The password entry to store.
-
+            password_record: The password entry to store.
+        
         Raises:
-            PermissionError: If the vault is locked.
-            sqlite3.Error: If there is a database error while inserting.
+            VaultLockedError: If the vault is locked.
+            DatabaseError: If the database insertion fails.
         """
-        self._check_unlocked()
+        self._ensure_unlocked()
+        parameters = (
+            password_record.title,
+            password_record.username,
+            password_record.password,
+            password_record.url,
+            password_record.notes,
+        )
+        
         try:
             with self._get_connection() as conn:
-                conn.execute('''
-                    INSERT INTO passwords (title, username, password, url, notes)
-                    VALUES (?, ?, ?, ?, ?)
-                ''', (password_record.title, password_record.username, 
-                    password_record.password, password_record.url, 
-                    password_record.notes))
+                conn.execute(_SQLQueries.INSERT_PASSWORD, parameters)
         except sqlite3.Error as e:
-            raise RuntimeError(f"Failed to add password: {e}") from e
-
-    def get_password(self, title:str) -> PasswordRecord:
+            raise DatabaseError("add password", e) from e
+    
+    def get_password(self, title: str) -> List[PasswordRecord]:
         """
-        Retrieve password records matching the given title from the vault.
-
-        This method performs a case-insensitive search using a LIKE query.
-        It ensures the vault is unlocked before accessing the database.
-        Returns a list of PasswordRecord instances matching the search term.
-
+        Retrieve password records matching the given title.
+        
+        Performs a case-insensitive substring search using SQL LIKE.
+        
         Args:
-            title (str): The title (or part of it) of the password(s) to retrieve.
-
+            title: The title (or partial title) to search for.
+        
         Returns:
-            list[PasswordRecord]: A list of matching password records. Returns
-            an empty list if none are found or if a database error occurs.
-
+            List of matching PasswordRecord instances. Empty list if no matches.
+        
         Raises:
-            PermissionError: If the vault is locked.
-            sqlite3.Error: If there is a database error.
+            VaultLockedError: If the vault is locked.
+            DatabaseError: If the database query fails.
         """
-        self._check_unlocked()
-        try:
-            with self._get_connection() as conn:
-                cursor = conn.execute('''
-                SELECT id, title, username, password, URL AS url, notes, created_at, last_modified_at
-                FROM passwords
-                WHERE title LIKE ?''',(f"%{title}%",))
-
-                rows = cursor.fetchall()
-                return [PasswordRecord.from_dict(dict(row)) for row in rows]
-        except sqlite3.Error as e:
-            raise RuntimeError(f"Failed to get password: {e}") from e
-
-    def update_password(self, record_id: int, updated_record: PasswordRecord) -> None:
+        rows = self._execute_query(
+            _SQLQueries.SELECT_BY_TITLE,
+            (f"%{title}%",),
+            fetch_all=True
+        )
+        return self._rows_to_records(rows or [])
+    
+    def update_password(
+        self, 
+        record_id: int, 
+        updated_record: PasswordRecord
+    ) -> None:
         """
-        Update an existing password record in the vault.
-
-        This method updates the fields of a password record identified by
-        `record_id` with the values provided in `updated_record`. The
-        `last_modified_at` timestamp is automatically updated to the current
-        time. The vault must be unlocked before performing this operation.
-
+        Update an existing password record.
+        
+        Updates all fields of the record identified by record_id and
+        automatically sets last_modified_at to the current timestamp.
+        
         Args:
-            record_id (int): The ID of the password record to update.
-            updated_record (PasswordRecord): The new password record data.
-
-        Returns:
-            None
-
+            record_id: The ID of the record to update.
+            updated_record: The new password record data.
+        
         Raises:
-            PermissionError: If the vault is locked.
-            sqlite3.Error: If a database error occurs during the update.
+            VaultLockedError: If the vault is locked.
+            DatabaseError: If the database update fails.
         """
-        self._check_unlocked()
+        self._ensure_unlocked()
+        parameters = (
+            updated_record.title,
+            updated_record.username,
+            updated_record.password,
+            updated_record.url,
+            updated_record.notes,
+            record_id,
+        )
+        
         try:
             with self._get_connection() as conn:
-                conn.execute('''
-                        UPDATE passwords
-                        SET title = ?,
-                            username = ?,
-                            password = ?,
-                            url = ?,
-                            notes = ?,
-                            last_modified_at = CURRENT_TIMESTAMP
-                        WHERE id = ?
-                        ''',(updated_record.title, updated_record.username,updated_record.password, updated_record.url, updated_record.notes, record_id))
+                conn.execute(_SQLQueries.UPDATE_PASSWORD, parameters)
         except sqlite3.Error as e:
-            raise RuntimeError(f"Failed to update password: {e}") from e
-
+            raise DatabaseError("update password", e) from e
+    
     def delete_password(self, record_id: int) -> None:
         """
-        Delete a password record from the vault by its ID.
-
-        This method removes the password record identified by `record_id`
-        from the database. The vault must be unlocked before performing
-        this operation.
-
+        Delete a password record by its ID.
+        
         Args:
-            record_id (int): The ID of the password record to delete.
-
-        Returns:
-            None
-
+            record_id: The ID of the record to delete.
+        
         Raises:
-            PermissionError: If the vault is locked.
-            sqlite3.Error: If a database error occurs during deletion.
+            VaultLockedError: If the vault is locked.
+            DatabaseError: If the database deletion fails.
         """
-        self._check_unlocked()
+        self._ensure_unlocked()
+        
         try:
             with self._get_connection() as conn:
-                conn.execute('''
-                            DELETE FROM passwords
-                            WHERE id = ?
-                            ''',(record_id,))
+                conn.execute(_SQLQueries.DELETE_PASSWORD, (record_id,))
         except sqlite3.Error as e:
-            raise RuntimeError(f"Failed to delete password: {e}") from e
-
-    def get_all_passwords(self) -> list[PasswordRecord]:
+            raise DatabaseError("delete password", e) from e
+    
+    def get_all_passwords(self) -> List[PasswordRecord]:
         """
         Retrieve all password records from the vault.
-
-        This method fetches all entries in the `passwords` table and returns
-        them as a list of `PasswordRecord` instances. The vault must be
-        unlocked before accessing the database.
-
+        
+        Returns records ordered by last_modified_at in descending order
+        (most recently modified first).
+        
         Returns:
-            list[PasswordRecord]: A list of all password records. Returns
-            an empty list if the database is empty or a database error occurs.
-
+            List of all PasswordRecord instances. Empty list if vault is empty.
+        
         Raises:
-            PermissionError: If the vault is locked.
-            sqlite3.Error: If a database error occurs.
+            VaultLockedError: If the vault is locked.
+            DatabaseError: If the database query fails.
         """
-        self._check_unlocked()
-        try:
-            with self._get_connection() as conn:
-                cursor = conn.execute('''
-                SELECT id, title, username, password, URL AS url, notes, created_at, last_modified_at
-                FROM passwords
-                ORDER BY last_modified_at DESC
-                ''')
-                rows = cursor.fetchall()
-                return [PasswordRecord.from_dict(dict(row)) for row in rows]
-        except sqlite3.Error as e:
-            raise RuntimeError(f"Failed to get passwords: {e}") from e
+        rows = self._execute_query(_SQLQueries.SELECT_ALL, fetch_all=True)
+        return self._rows_to_records(rows or [])
