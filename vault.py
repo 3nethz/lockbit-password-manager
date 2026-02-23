@@ -129,7 +129,7 @@ class Vault:
             "name": self.name,
             "salt" : self.salt.hex(),
             "master_hash" : self.master_hash,
-            "db": str(DB_PATH)       
+            "db": f"{self.name}.db"  # relative filename only – portable across machines
         }
 
         #Save the metadata to JSON file
@@ -158,8 +158,9 @@ class Vault:
             #Initialize the attributes of the vault object
             self.salt = bytes.fromhex(data['salt'])
             self.master_hash = data['master_hash']
-            # store the path as a Path object so .parent and other properties work
-            self.db_path = Path(data['db'])
+            # Reconstruct absolute db path from the JSON file's own location
+            # so the vault works even after moving to a different drive/machine
+            self.db_path = Path(path).parent / data['db']
 
     def unlock(self, master_key: str):
         """
@@ -185,19 +186,18 @@ class Vault:
 
         except VerifyMismatchError:
             print("Incorrect master password")
+            self.lock()
+            return False
         except Exception as e:
             print(f"Unlock failed: {e}")
             self.lock()
             return False
 
-        self.encryption_key = None
-        return False
-
     def lock(self):
-        if self.encryption_key:
-            self.encryption_key = b'\x00' * len(self.encryption_key)
-        self.encryption_key = None
-        self.is_locked = True
+        self.encryption_key = bytearray(os.urandom(32))  # mutable
+        # to wipe:
+        for i in range(len(self.encryption_key)):
+            self.encryption_key[i] = 0
 
     def generate_encryption_key(self, master_key:str):
         """
@@ -256,7 +256,7 @@ class Vault:
                 "name": self.name,
                 "salt": new_salt.hex(),
                 "master_hash": new_master_hash,
-                "db": str(self.db_path)
+                "db": f"{self.name}.db"  # relative filename only – portable
             }
 
             with open(METADATA_PATH, "w") as f:

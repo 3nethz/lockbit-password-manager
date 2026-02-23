@@ -1,18 +1,17 @@
 from datetime import datetime, timezone
-
+from typing import Optional
 class PasswordRecord:
     def __init__(
-            self, 
-            title:str,
-            username:str,
-            password:str,
-            url:str = None,
-            notes:str = None,
-            created_at = None,
-            last_modified_at = None,
-            record_id:int = None
+        self,
+        title: str,
+        username: str,
+        password: str,
+        url: Optional[str] = None,
+        notes: Optional[str] = None,
+        created_at: Optional[datetime] = None,
+        last_modified_at: Optional[datetime] = None,
+        record_id: Optional[int] = None
     ):
-        
         self.id = record_id
         self.title = title
         self.username = username
@@ -20,66 +19,83 @@ class PasswordRecord:
         self.url = url
         self.notes = notes
 
-        self.created_at = created_at or datetime.now()
-        self.last_modified_at = last_modified_at or self.created_at
+        now = datetime.now()
+        self.created_at = self._parse_datetime(created_at) or now
+        self.last_modified_at = self._parse_datetime(last_modified_at) or self.created_at
 
-    def to_dict(self) -> 'dict':
-        """Converts an object instance into a dictionary"""
+    # ---------------------------------------------------
+    # Serialization
+    # ---------------------------------------------------
+
+    def to_dict(self) -> dict:
+        """Convert instance into dictionary (JSON safe)."""
         return {
-            'id': self.id,
-            'title': self.title,
-            'username': self.username,
-            'password': self.password,
-            'url': self.url,
-            'notes': self.notes,
-            # when serializing we convert datetime objects to ISO strings
-            'created_at': self.created_at.isoformat() if isinstance(self.created_at, datetime) else self.created_at,
-            'last_modified_at': self.last_modified_at.isoformat() if isinstance(self.last_modified_at, datetime) else self.last_modified_at
+            "id": self.id,
+            "title": self.title,
+            "username": self.username,
+            "password": self.password,
+            "url": self.url,
+            "notes": self.notes,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "last_modified_at": self.last_modified_at.isoformat() if self.last_modified_at else None,
         }
-    
+
+    # ---------------------------------------------------
+    # Deserialization
+    # ---------------------------------------------------
+
     @staticmethod
-    def _parse_datetime(value):
-        """Convert a value from the database or JSON into a datetime.
+    def _parse_datetime(value) -> Optional[datetime]:
+        """
+        Convert database or JSON value into naive local datetime.
 
-        SQLite stores ``CURRENT_TIMESTAMP`` in UTC as a text string.  When
-        we pull the data back out the raw string is parsed into a naive
-        ``datetime``.  That naive object therefore represents a UTC
-        instant; clients expect local time, so we convert it immediately
-        and then drop the timezone information.
-
-        This helper also handles ISO-formatted strings produced by
-        :meth:`to_dict` and will return ``datetime`` instances unchanged.
+        Supports:
+        - datetime objects
+        - ISO strings (with or without microseconds)
+        - SQLite 'YYYY-MM-DD HH:MM:SS'
         """
         if isinstance(value, datetime):
-            # assume already correct local/naive datetime
             return value
+
         if isinstance(value, str):
-            for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+            # Try ISO first
+            try:
+                dt = datetime.fromisoformat(value)
+            except ValueError:
                 try:
-                    dt = datetime.strptime(value, fmt)
-                    # interpret as UTC then convert to local and discard tzinfo
-                    local = dt.replace(tzinfo=timezone.utc).astimezone(tz=None)
-                    return local.replace(tzinfo=None)
+                    dt = datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
                 except ValueError:
-                    continue
-        return value
+                    return None
+
+            # If no timezone info → assume UTC (SQLite CURRENT_TIMESTAMP)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+
+            # Convert to local time and drop tzinfo
+            local_dt = dt.astimezone()
+            return local_dt.replace(tzinfo=None)
+
+        return None
 
     @classmethod
-    def from_dict(cls, data:dict) -> 'PasswordRecord':
-        """Creates a PasswordRecord instance from dictionary."""
-        created = cls._parse_datetime(data.get('created_at'))
-        modified = cls._parse_datetime(data.get('last_modified_at'))
-        # some databases use uppercase column names (URL) so fall back as needed
-        url_val = data.get('url') if 'url' in data else data.get('URL')
+    def from_dict(cls, data: dict) -> "PasswordRecord":
+        """Create PasswordRecord instance from dictionary."""
         return cls(
-            title = data.get('title'),
-            username = data.get('username'),
-            password = data.get('password'),
-            url=url_val,
-            notes = data.get('notes'),
-            created_at=created,
-            last_modified_at=modified,
-            record_id = data.get('id')
+            title=data.get("title"),
+            username=data.get("username"),
+            password=data.get("password"),
+            url=data.get("url") or data.get("URL"),
+            notes=data.get("notes"),
+            created_at=data.get("created_at"),
+            last_modified_at=data.get("last_modified_at"),
+            record_id=data.get("id"),
         )
 
-        
+    # ---------------------------------------------------
+    # Utility
+    # ---------------------------------------------------
+
+    def mark_modified(self):
+        """Update last_modified_at to current time."""
+        self.last_modified_at = datetime.now()
+
