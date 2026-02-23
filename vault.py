@@ -7,9 +7,10 @@ from argon2.exceptions import (
     VerifyMismatchError,
     HashingError
 )
-
+from password_utils import check_password_strength
 import re
 
+PLAINTEXT_HEADER_SIZE = 32
 
 def _validate_vault_name(name: str) -> None:
     """Raise ValueError if the vault name contains unsafe characters."""
@@ -111,6 +112,13 @@ class Vault:
             masterkey (str): The master password for this vault
         """
         _validate_vault_name(self.name)
+
+        result = check_password_strength(master_key)
+        if result['score'] < 3:
+            raise ValueError(
+                f"Master password is too weak ({result['strength']}). "
+                f"Suggestions: {', '.join(result['feedback'])}"
+            )
 
         #Set up file paths for vault storage
         BASE_DIR = Path(__file__).resolve().parent
