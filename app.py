@@ -7,7 +7,6 @@ from CTkMessagebox import CTkMessagebox
 import pyperclip
 from password_record import PasswordRecord
 from typing import Optional
-from PIL import Image
 from password_utils import check_password_strength
 from datetime import datetime
 
@@ -228,7 +227,6 @@ class PasswordManagerApp(ctk.CTk):
         strength_label.pack()
 
         def _update_strength(event=None):
-            from password_utils import check_password_strength
             pwd = password_entry.get()
             if not pwd:
                 strength_bar.set(0)
@@ -255,6 +253,9 @@ class PasswordManagerApp(ctk.CTk):
         notes_entry = self._create_form_field(content_frame, "Notes (optional)", value=record.notes or "" if record else "", height=80)
 
         def _save():
+            if not title_entry.get().strip():
+                self.show_error("Title cannot be empty!")
+                return
             # strip whitespace out of URL input before storing
             raw_url = url_entry.get().strip()
             new_rec = PasswordRecord(
@@ -372,7 +373,7 @@ class PasswordManagerApp(ctk.CTk):
 
     def create_vault(self) -> None:
         vault_name = self.vault_name_entry.get().strip()
-        password = self.master_password_entry.get().strip()
+        password = self.master_password_entry.get()
         
         if not vault_name:
             self.show_error("Vault name cannot be empty!")
@@ -396,7 +397,8 @@ class PasswordManagerApp(ctk.CTk):
     def unlock_vault(self) -> None:
         vault_name = self.vault_name_entry.get()
         password = self.master_password_entry.get()
-        vault_path = Path("vaults") / f"{vault_name}.json"
+        BASE_DIR = Path(__file__).resolve().parent
+        vault_path = BASE_DIR / "vaults" / f"{vault_name}.json"
         
         if not vault_path.exists():
             self.show_error(f"Vault '{vault_name}' not found!")
@@ -794,7 +796,7 @@ class PasswordManagerApp(ctk.CTk):
                                  hover_color=self.input_bg, text_color=self.text_secondary, 
                                  command=lambda: self.copy_to_clipboard(password_record.password))
         copy_btn.pack(side="left", padx=2)
-        ToolTip(copy_btn, "Copy password to clipboard")
+        ToolTip(copy_btn, "Copy password to clipboard. Clipboard will be cleared in 30s.")
         if password_record.notes:
             add_detail_row("Notes:", password_record.notes)
         
@@ -804,8 +806,22 @@ class PasswordManagerApp(ctk.CTk):
         self._auto_size_window(view_window)
 
     def copy_to_clipboard(self, text: str) -> None:
+        if not text:
+            return
+
         pyperclip.copy(text)
-        self.show_success("Password copied to clipboard!")
+        self.show_success("Password copied to clipboard! (Will clear in 30s)")
+
+        # Schedule secure clearing
+        self.after(30000, lambda: self._clear_clipboard_if_match(text))
+
+    def _clear_clipboard_if_match(self, expected_value: str) -> None:
+        try:
+            current = pyperclip.paste()
+            if current == expected_value:
+                pyperclip.copy("")  # Clear clipboard
+        except Exception:
+            pass  # Clipboard might be inaccessible
 
     def show_password_generator(self, password_entry=None) -> None:
         from password_utils import generate_password, check_password_strength
@@ -994,6 +1010,10 @@ class PasswordManagerApp(ctk.CTk):
         self.load_passwords()
 
     def lock_vault(self) -> None:
+        # Cancel the periodic status timer so it doesn't fire after logout
+        if hasattr(self, '_status_timer_id') and self._status_timer_id:
+            self.after_cancel(self._status_timer_id)
+            self._status_timer_id = None
         if self.vault:
             self.vault.lock()
             self.vault = None
@@ -1102,8 +1122,6 @@ class PasswordManagerApp(ctk.CTk):
                 self.show_error("New password must be different from current password!")
                 return
             
-            # Check password strength
-            from password_utils import check_password_strength
             strength = check_password_strength(new_pw)
             if strength['score'] < 3:
                 response = CTkMessagebox(
@@ -1137,38 +1155,53 @@ class PasswordManagerApp(ctk.CTk):
 
     def export_vault(self) -> None:
         from tkinter import filedialog
-        import json
+        import shutil
+        from datetime import datetime
         
         # Ask where to save
-        filepath = filedialog.asksaveasfilename(
-            defaultextension=".json",
-            filetypes=[("JSON files", "*.json"), ("All files", "*.*")]
-        )
+        export_dir = filedialog.askdirectory(title="Select folder to export vault")
         
-        if not filepath:
+        if not export_dir:
             return
         
         try:
-            passwords = self.password_manager.get_all_passwords()
-            export_data = {
-                "vault_name": self.vault.name,
-                "exported_at": datetime.now().isoformat(),
-                "passwords": [
-                    {
-                        "title": p.title,
-                        "username": p.username,
-                        "password": p.password,  # WARNING: Plain text export!
-                        "url": p.url,
-                        "notes": p.notes
-                    }
-                    for p in passwords
-                ]
-            }
+            # Create export folder with timestamp
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            export_folder = Path(export_dir) / f"{self.vault.name}_backup_{timestamp}"
+            export_folder.mkdir(exist_ok=True)
             
-            with open(filepath, 'w') as f:
-                json.dump(export_data, f, indent=2)
+            # Copy encrypted database
+            db_source = Path(self.vault.db_path)
+            db_dest = export_folder / f"{self.vault.name}.db"
+            shutil.copy2(db_source, db_dest)
             
-            self.show_success(f"Vault exported to {filepath}")
+            # Copy vault metadata (with master password hash)
+            metadata_source = Path(__file__).resolve().parent / "vaults" / f"{self.vault.name}.json"
+            metadata_dest = export_folder / f"{self.vault.name}.json"
+            shutil.copy2(metadata_source, metadata_dest)
+            
+            # Create a README file explaining the backup
+            readme = export_folder / "README.txt"
+            with open(readme, 'w') as f:
+                f.write(f"""Vault Backup: {self.vault.name}
+                Created: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+
+                This folder contains an encrypted backup of your password vault.
+
+                Files:
+                - {self.vault.name}.db  : Encrypted database (SQLCipher)
+                - {self.vault.name}.json: Vault metadata and master password hash
+
+                To restore:
+                1. Copy both files to the 'vaults' folder in your Password Manager directory
+                2. Launch the app and unlock with your master password
+
+                IMPORTANT: Keep this backup secure! Anyone with access to these files
+                and your master password can decrypt your passwords.
+                """)
+                     
+            self.show_success(f"Vault exported to:\n{export_folder}")
+            
         except Exception as e:
             self.show_error(f"Export failed: {e}")
 
@@ -1233,15 +1266,14 @@ class PasswordManagerApp(ctk.CTk):
             updated_text = self._compute_relative_update(self.current_passwords)
             if hasattr(self, 'status_updated_label'):
                 self.status_updated_label.configure(text=updated_text)
-        # schedule next tick
-        self.after(60000, self._refresh_status)
+        # schedule next tick and store ID so it can be cancelled on lock
+        self._status_timer_id = self.after(60000, self._refresh_status)
 
     def _start_status_timer(self):
-        # cancel old timer if any; Tkinter has no id so rely on attribute
-        if hasattr(self, '_status_timer_running') and self._status_timer_running:
-            return
-        self._status_timer_running = True
-        self.after(60000, self._refresh_status)
+        # Cancel any existing timer before starting a new one
+        if hasattr(self, '_status_timer_id') and self._status_timer_id:
+            self.after_cancel(self._status_timer_id)
+        self._status_timer_id = self.after(60000, self._refresh_status)
 
 if __name__ == "__main__":
     app = PasswordManagerApp()
