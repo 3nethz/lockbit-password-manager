@@ -153,7 +153,9 @@ class PasswordManager:
             conn.execute(_SQLQueries.PRAGMA_KEY.format(key_hex))
             conn.row_factory = sqlite3.Row
             yield conn
+            conn.commit()
         except sqlite3.Error:
+            conn.rollback()
             conn.close()
             raise
         finally:

@@ -17,8 +17,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, Generator, Optional, Union
 
@@ -28,7 +30,8 @@ from sqlcipher3 import dbapi2 as sqlite3
 
 from password_utils import check_password_strength
 
-__all__ = ["Vault", "VaultError", "VaultMetadata"]
+__all__ = ["Vault", "VaultError", "VaultMetadata",
+           "get_vault_base_dir", "get_metadata_path", "get_db_path"]
 
 # Constants
 VAULT_NAME_PATTERN: str = r'^[a-zA-Z0-9_-]+$'
@@ -131,6 +134,30 @@ def _get_metadata_path(name: str) -> Path:
     return _get_vault_base_dir() / f"{name}{METADATA_EXTENSION}"
 
 
+# ----- public helpers -----------------------------------------------------
+
+def get_vault_base_dir() -> Path:
+    """Return the base directory where vault files are stored.
+
+    This is a thin public wrapper around ``_get_vault_base_dir``.  It is
+    exposed to support higher‑level modules (e.g., the UI service layer)
+    without requiring them to reach into private helpers.
+    """
+    return _get_vault_base_dir()
+
+
+def get_metadata_path(name: str) -> Path:
+    """Public accessor for vault metadata path (wrapper around
+    ``_get_metadata_path``)."""
+    return _get_metadata_path(name)
+
+
+def get_db_path(name: str) -> Path:
+    """Public accessor for vault database path (wrapper around
+    ``_get_db_path``)."""
+    return _get_db_path(name)
+
+
 def _get_db_path(name: str) -> Path:
     """Get the database file path for a vault.
     
@@ -223,10 +250,10 @@ def _check_password_strength(password: str) -> None:
         ValueError: If password is too weak.
     """
     result = check_password_strength(password)
-    if result["score"] < MIN_PASSWORD_SCORE:
-        suggestions = ", ".join(result["feedback"])
+    if result.score < MIN_PASSWORD_SCORE:
+        suggestions = ", ".join(result.feedback)
         raise ValueError(
-            f"Master password is too weak ({result['strength']}). "
+            f"Master password is too weak ({result.strength}). "
             f"Suggestions: {suggestions}"
         )
 
@@ -398,6 +425,10 @@ class Vault:
         )
         
         self._save_metadata(metadata_path, metadata)
+
+        # automatically unlock vault after creation for convenience
+        # (earlier UI logic performed this explicitly)
+        self.unlock(master_key)
     
     def _save_metadata(self, path: Path, metadata: VaultMetadata) -> None:
         """Save vault metadata to JSON file.
@@ -470,12 +501,20 @@ class Vault:
             raise VaultAuthenticationError(f"Unlock failed: {e}") from e
     
     def lock(self) -> None:
-        """Lock the vault and securely clear encryption keys."""
+        """Lock the vault and securely clear encryption keys.
+
+        Only the in-memory encryption key is wiped.  Other metadata such as
+        ``master_hash`` must remain available in order to unlock later.
+        """
         if self.encryption_key:
-            for i in range(len(self.encryption_key)):
-                self.encryption_key[i] = 0
+            try:
+                buf = bytearray(self.encryption_key)
+                for i in range(len(buf)):
+                    buf[i] = 0
+            except Exception:
+                pass
         self.encryption_key = None
-        self.master_hash = None
+        # keep master_hash so unlock() can verify password against it
         self.is_locked = True
     
     def change_master_password(self, old_password: str, new_password: str) -> bool:
@@ -551,3 +590,72 @@ class Vault:
             self.master_hash = old_master_hash
             self.encryption_key = old_key
             raise VaultError(f"Password change failed: {e}") from e
+
+    # ------------------------------------------------------------------
+    # Vault export/import helpers (previously in service layer)
+    # ------------------------------------------------------------------
+    def export(self, destination_dir: Union[str, Path]) -> Path:
+        """Export database and metadata to a timestamped directory."""
+        if self.is_locked:
+            raise VaultError("Vault must be unlocked to export")
+
+        dest = Path(destination_dir)
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        export_folder = dest / f"{self.name}_backup_{timestamp}"
+        export_folder.mkdir(parents=True, exist_ok=True)
+
+        db_src = Path(self.db_path)
+        shutil.copy2(db_src, export_folder / db_src.name)
+        metadata_src = get_metadata_path(self.name)
+        shutil.copy2(metadata_src, export_folder / metadata_src.name)
+
+        readme_path = export_folder / "README.txt"
+        with open(readme_path, "w", encoding="utf-8") as f:
+            f.write(self._export_readme())
+
+        return export_folder
+
+    def _export_readme(self) -> str:
+        assert self.name
+        return (
+            f"Vault Backup: {self.name}\n"
+            f"Created: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
+            "This folder contains an encrypted backup of your password vault.\n\n"
+            "Files:\n"
+            f"- {self.name}.db  : Encrypted database (SQLCipher)\n"
+            f"- {self.name}.json: Vault metadata and master password hash\n\n"
+            "To restore:\n"
+            "1. Copy both files to the 'vaults' folder in your Password Manager directory\n"
+            "2. Launch the app and unlock with your master password\n\n"
+            "IMPORTANT: Keep this backup secure! Anyone with access to these files\n"
+            "and your master password can decrypt your passwords.\n"
+        )
+
+    @classmethod
+    def import_from(cls, backup_dir: Union[str, Path], overwrite: bool = False) -> str:
+        """Restore a vault from a backup directory."""
+        path = Path(backup_dir)
+        db_files = list(path.glob("*.db"))
+        json_files = list(path.glob("*.json"))
+        if not db_files or not json_files:
+            raise ValueError("Invalid backup folder! Must contain a .db and a .json file.")
+
+        db_file = db_files[0]
+        json_file = json_files[0]
+        if db_file.stem != json_file.stem:
+            raise ValueError("Mismatched files in backup folder!")
+
+        vault_name = db_file.stem
+        vaults_dir = get_vault_base_dir()
+        vaults_dir.mkdir(exist_ok=True)
+
+        dest_db = vaults_dir / db_file.name
+        dest_json = vaults_dir / json_file.name
+
+        if dest_db.exists() or dest_json.exists():
+            if not overwrite:
+                raise VaultError(f"Vault '{vault_name}' already exists")
+
+        shutil.copy2(db_file, dest_db)
+        shutil.copy2(json_file, dest_json)
+        return vault_name

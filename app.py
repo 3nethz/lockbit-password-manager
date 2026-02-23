@@ -1,15 +1,16 @@
 import tkinter as tk
+from datetime import datetime
+from tkinter import filedialog
+from typing import Optional
+
 import customtkinter as ctk
-from vault import Vault
-from pathlib import Path
-from password_manager import PasswordManager
 from CTkMessagebox import CTkMessagebox
 import pyperclip
-from password_record import PasswordRecord
-from typing import Optional
-from password_utils import check_password_strength
-from datetime import datetime
 
+from password_manager import PasswordManager
+from password_record import PasswordRecord
+from password_utils import check_password_strength, generate_password
+from vault import Vault, VaultError, get_metadata_path
 class ToolTip:
     """A clean, modern tooltip for CustomTkinter widgets."""
     def __init__(self, widget, text, delay=500):
@@ -165,6 +166,34 @@ class PasswordManagerApp(ctk.CTk):
         height = window.winfo_reqheight() + 40
         window.geometry(f"{width}x{height}")
 
+    # ------------------------------------------------------------------
+    # Password strength helpers (DRY refactor)
+    # ------------------------------------------------------------------
+    def _get_strength_color(self, score: int) -> str:
+        """Return hex color code based on password strength score."""
+        if score < 3:
+            return "#EF4444"
+        if score < 5:
+            return "#F59E0B"
+        return "#10B981"
+
+    def _update_strength_ui(self, bar: ctk.CTkProgressBar, label: ctk.CTkLabel, password: str) -> None:
+        """Update a strength progress bar and label for the given password.
+
+        This consolidates the previously duplicated logic used in both
+        the add/edit form and the generator dialog.
+        """
+        if not password:
+            bar.set(0)
+            label.configure(text="")
+            return
+        
+        result = check_password_strength(password)
+        score = result.score
+        bar.set(score / 6.0)
+        bar.configure(progress_color=self._get_strength_color(score))
+        label.configure(text=f"{result.strength} ({score}/6)")
+
     def _create_button(
         self,
         parent,
@@ -218,31 +247,62 @@ class PasswordManagerApp(ctk.CTk):
 
         title_entry = self._create_form_field(content_frame, "Title", value=record.title if record else "")
         username_entry = self._create_form_field(content_frame, "Username", value=record.username if record else "")
-        password_entry = self._create_form_field(content_frame, "Password", value=record.password if record else "", show="*")
-        # strength indicator for manual entry
+
+        # Password field with inline toggle (similar to view dialog)
+        pwd_container = ctk.CTkFrame(content_frame, fg_color="transparent")
+        pwd_container.pack(fill="x", pady=(10, 0), padx=20)
+        ctk.CTkLabel(
+            pwd_container,
+            text="Password",
+            font=("Segoe UI", 13, "bold"),
+            text_color=self.text_secondary
+        ).pack(anchor="w", pady=(0, 2))
+
+        input_group = ctk.CTkFrame(pwd_container, fg_color="transparent")
+        input_group.pack(fill="x")
+
+        password_entry = ctk.CTkEntry(
+            input_group,
+            width=350,
+            height=38,
+            show="*",
+            font=("Segoe UI", 14),
+            fg_color=self.input_bg,
+            border_color=self.border_color,
+            border_width=1,
+            corner_radius=6,
+            text_color=self.text_primary
+        )
+        if record and record.password:
+            password_entry.insert(0, record.password)
+        password_entry.pack(side="left", fill="x", expand=True)
+
+        def toggle_pwd():
+            current = password_entry.cget("show")
+            password_entry.configure(show="" if current == "*" else "*")
+
+        toggle_btn = ctk.CTkButton(
+            input_group,
+            text="👁",
+            width=38,
+            height=38,
+            fg_color=self.input_bg,
+            hover_color=self.border_color,
+            text_color=self.text_secondary,
+            command=toggle_pwd
+        )
+        toggle_btn.pack(side="right", padx=(5, 0))
+
+        # strength indicator for manual entry (add spacing above to separate from field)
         strength_bar = ctk.CTkProgressBar(content_frame, height=6, corner_radius=3, fg_color=self.surface_color)
-        strength_bar.pack(fill="x", padx=20, pady=(0, 10))
+        strength_bar.pack(fill="x", padx=20, pady=(15, 10))
         strength_bar.set(0)
         strength_label = ctk.CTkLabel(content_frame, text="", font=("Segoe UI", 12), text_color=self.text_secondary)
         strength_label.pack()
 
         def _update_strength(event=None):
-            pwd = password_entry.get()
-            if not pwd:
-                strength_bar.set(0)
-                strength_label.configure(text="")
-                return
-            result = check_password_strength(pwd)
-            score = result['score']
-            strength_bar.set(score / 6.0)
-            if score < 3:
-                color = "#EF4444"
-            elif score < 5:
-                color = "#F59E0B"
-            else:
-                color = "#10B981"
-            strength_bar.configure(progress_color=color)
-            strength_label.configure(text=f"{result['strength']} ({score}/6)")
+            # delegate to shared helper
+            self._update_strength_ui(strength_bar, strength_label, password_entry.get())
 
         password_entry.bind("<KeyRelease>", _update_strength)
 
@@ -374,48 +434,42 @@ class PasswordManagerApp(ctk.CTk):
     def create_vault(self) -> None:
         vault_name = self.vault_name_entry.get().strip()
         password = self.master_password_entry.get()
-        
+
         if not vault_name:
             self.show_error("Vault name cannot be empty!")
             return
         if not password:
             self.show_error("Master password cannot be empty!")
             return
-        
+
         try:
             self.vault = Vault(vault_name)
             self.vault.create(password)
-            if self.vault.unlock(password):
-                self.password_manager = PasswordManager(self.vault)
-                self.show_success(f"Vault '{vault_name}' created successfully!")
-                self.show_main_screen()
-            else:
-                self.show_error("Failed to unlock newly created vault!")
-        except ValueError as e:
+            # vault.create should unlock internally, but ensure state
+            if not self.vault.unlock(password):
+                raise VaultError("Failed to unlock newly created vault!")
+            self.password_manager = PasswordManager(self.vault)
+            self.show_success(f"Vault '{vault_name}' created successfully!")
+            self.show_main_screen()
+        except Exception as e:  # ValueError, VaultError, etc.
             self.show_error(str(e))
 
     def unlock_vault(self) -> None:
         vault_name = self.vault_name_entry.get()
         password = self.master_password_entry.get()
-        BASE_DIR = Path(__file__).resolve().parent
-        vault_path = BASE_DIR / "vaults" / f"{vault_name}.json"
-        
-        if not vault_path.exists():
-            self.show_error(f"Vault '{vault_name}' not found!")
-            return
-        
+
         try:
             self.vault = Vault(vault_name)
-            self.vault.load(vault_path)
-        except ValueError as e:
-            self.show_error(str(e))
-            return
-        
-        if self.vault.unlock(password):
+            metadata_path = get_metadata_path(vault_name)
+            if not metadata_path.exists():
+                raise VaultError(f"Vault '{vault_name}' not found!")
+            self.vault.load(metadata_path)
+            if not self.vault.unlock(password):
+                raise VaultError("Incorrect password!")
             self.password_manager = PasswordManager(self.vault)
             self.show_main_screen()
-        else:
-            self.show_error("Incorrect password!")
+        except Exception as e:
+            self.show_error(str(e))
 
     def show_error(self, message: str) -> None:
         CTkMessagebox(title="Error", message=message, icon="cancel", fade_in_duration=2)
@@ -537,8 +591,12 @@ class PasswordManagerApp(ctk.CTk):
         )
         self.search_status_label.pack(fill="x", padx=20, pady=(0,5))
 
+        self.bind("<Motion>", lambda e: self._reset_auto_lock_timer())
+        self.bind("<KeyPress>", lambda e: self._reset_auto_lock_timer())
+
         # begin periodic status refresh (updates relative time every minute)
         self._start_status_timer()
+        self._reset_auto_lock_timer()
 
     def _render_passwords(self, passwords) -> None:
         # keep latest list for refreshing status later
@@ -828,8 +886,6 @@ class PasswordManagerApp(ctk.CTk):
             pass  # Clipboard might be inaccessible
 
     def show_password_generator(self, password_entry=None) -> None:
-        from password_utils import generate_password, check_password_strength
-        
         gen_window = self._create_modal_window("Password Generator")
         content_frame = self._create_content_frame(gen_window)
         
@@ -926,18 +982,8 @@ class PasswordManagerApp(ctk.CTk):
             password_display.delete(0, "end")
             password_display.insert(0, new_pass)
             
-            strength_result = check_password_strength(new_pass)
-            score = strength_result['score']
-            # update progress bar and color
-            strength_bar.set(score / 6.0)
-            if score < 3:
-                color = "#EF4444"
-            elif score < 5:
-                color = "#F59E0B"
-            else:
-                color = "#10B981"
-            strength_bar.configure(progress_color=color)
-            strength_label.configure(text=f"Strength: {strength_result['strength']} ({score}/6)")
+            # update strength UI using shared helper
+            self._update_strength_ui(strength_bar, strength_label, new_pass)
 
         def use_password():
             if password_entry and generated_password_var.get():
@@ -1023,6 +1069,9 @@ class PasswordManagerApp(ctk.CTk):
             self.vault = None
             self.password_manager = None
         self.show_login_screen()
+        if hasattr(self, '_auto_lock_timer') and self._auto_lock_timer:
+            self.after_cancel(self._auto_lock_timer)
+            self._auto_lock_timer = None
 
     # -----------------------------------------------------------
     # Settings dialog and related actions
@@ -1130,10 +1179,10 @@ class PasswordManagerApp(ctk.CTk):
                 return
             
             strength = check_password_strength(new_pw)
-            if strength['score'] < 3:
+            if strength.score < 3:
                 response = CTkMessagebox(
                     title="Weak Password",
-                    message=f"Password strength: {strength['strength']}\n\nContinue anyway?",
+                    message=f"Password strength: {strength.strength}\n\nContinue anyway?",
                     icon="warning",
                     option_1="Cancel",
                     option_2="Continue"
@@ -1161,107 +1210,45 @@ class PasswordManagerApp(ctk.CTk):
         self._auto_size_window(change_pw_window)
 
     def export_vault(self) -> None:
-        from tkinter import filedialog
-        import shutil
-        from datetime import datetime
-        
-        # Ask where to save
         export_dir = filedialog.askdirectory(title="Select folder to export vault")
-        
         if not export_dir:
             return
-        
+
         try:
-            # Create export folder with timestamp
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            export_folder = Path(export_dir) / f"{self.vault.name}_backup_{timestamp}"
-            export_folder.mkdir(exist_ok=True)
-            
-            # Copy encrypted database
-            db_source = Path(self.vault.db_path)
-            db_dest = export_folder / f"{self.vault.name}.db"
-            shutil.copy2(db_source, db_dest)
-            
-            # Copy vault metadata (with master password hash)
-            metadata_source = Path(__file__).resolve().parent / "vaults" / f"{self.vault.name}.json"
-            metadata_dest = export_folder / f"{self.vault.name}.json"
-            shutil.copy2(metadata_source, metadata_dest)
-            
-            # Create a README file explaining the backup
-            readme = export_folder / "README.txt"
-            with open(readme, 'w') as f:
-                f.write(f"""Vault Backup: {self.vault.name}
-                Created: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
-
-                This folder contains an encrypted backup of your password vault.
-
-                Files:
-                - {self.vault.name}.db  : Encrypted database (SQLCipher)
-                - {self.vault.name}.json: Vault metadata and master password hash
-
-                To restore:
-                1. Copy both files to the 'vaults' folder in your Password Manager directory
-                2. Launch the app and unlock with your master password
-
-                IMPORTANT: Keep this backup secure! Anyone with access to these files
-                and your master password can decrypt your passwords.
-                """)
-                     
+            export_folder = self.vault.export(export_dir)
             self.show_success(f"Vault exported to:\n{export_folder}")
-            
         except Exception as e:
             self.show_error(f"Export failed: {e}")
 
     def import_vault(self) -> None:
-        from tkinter import filedialog
-        import shutil
-
-        # User picks the backup folder
         import_dir = filedialog.askdirectory(title="Select backup folder to restore")
         if not import_dir:
             return
 
-        import_path = Path(import_dir)
-
-        # Find .db and .json files in the selected folder
-        db_files = list(import_path.glob("*.db"))
-        json_files = list(import_path.glob("*.json"))
-
-        if not db_files or not json_files:
-            self.show_error("Invalid backup folder! Must contain a .db and .json file.")
-            return
-
-        db_file = db_files[0]
-        json_file = json_files[0]
-
-        # Make sure both files share the same vault name
-        if db_file.stem != json_file.stem:
-            self.show_error("Mismatched files in backup folder!")
-            return
-
-        vault_name = db_file.stem
-        vaults_dir = Path(__file__).resolve().parent / "vaults"
-        vaults_dir.mkdir(exist_ok=True)
-
-        dest_db = vaults_dir / f"{vault_name}.db"
-        dest_json = vaults_dir / f"{vault_name}.json"
-
-        # Warn if vault already exists
-        if dest_db.exists() or dest_json.exists():
-            response = CTkMessagebox(
-                title="Vault Already Exists",
-                message=f"A vault named '{vault_name}' already exists. Overwrite it?",
-                icon="warning",
-                option_1="Cancel",
-                option_2="Overwrite"
-            )
-            if response.get() != "Overwrite":
-                return
-
         try:
-            shutil.copy2(db_file, dest_db)
-            shutil.copy2(json_file, dest_json)
-            self.show_success(f"Vault '{vault_name}' restored! You can now unlock it from the login screen.")
+            vault_name = Vault.import_from(import_dir)
+            self.show_success(
+                f"Vault '{vault_name}' restored! You can now unlock it from the login screen."
+            )
+        except VaultError as e:
+            if "already exists" in str(e):
+                response = CTkMessagebox(
+                    title="Vault Already Exists",
+                    message=str(e) + " Overwrite it?",
+                    icon="warning",
+                    option_1="Cancel",
+                    option_2="Overwrite",
+                )
+                if response.get() == "Overwrite":
+                    try:
+                        vault_name = Vault.import_from(import_dir, overwrite=True)
+                        self.show_success(
+                            f"Vault '{vault_name}' restored! You can now unlock it from the login screen."
+                        )
+                    except Exception as exc:
+                        self.show_error(f"Import failed: {exc}")
+            else:
+                self.show_error(str(e))
         except Exception as e:
             self.show_error(f"Import failed: {e}")
 
@@ -1334,6 +1321,18 @@ class PasswordManagerApp(ctk.CTk):
         if hasattr(self, '_status_timer_id') and self._status_timer_id:
             self.after_cancel(self._status_timer_id)
         self._status_timer_id = self.after(60000, self._refresh_status)
+
+    def _reset_auto_lock_timer(self):
+        if hasattr(self, '_auto_lock_timer') and self._auto_lock_timer:
+            self.after_cancel(self._auto_lock_timer)
+            self._auto_lock_timer = None
+
+        if self.vault and not self.vault.is_locked:
+            self._auto_lock_timer = self.after(30000, self._auto_lock)  # 5 minutes
+
+    def _auto_lock(self):
+        if self.vault and not self.vault.is_locked:
+            self.lock_vault()
 
 if __name__ == "__main__":
     app = PasswordManagerApp()
