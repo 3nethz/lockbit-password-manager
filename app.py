@@ -404,8 +404,12 @@ class PasswordManagerApp(ctk.CTk):
             self.show_error(f"Vault '{vault_name}' not found!")
             return
         
-        self.vault = Vault(vault_name)
-        self.vault.load(vault_path)
+        try:
+            self.vault = Vault(vault_name)
+            self.vault.load(vault_path)
+        except ValueError as e:
+            self.show_error(str(e))
+            return
         
         if self.vault.unlock(password):
             self.password_manager = PasswordManager(self.vault)
@@ -1068,6 +1072,9 @@ class PasswordManagerApp(ctk.CTk):
         
         export_btn = self._create_button(export_frame, "Export Vault", self.export_vault)
         export_btn.pack(fill="x")
+        # Added import/restore button per user request
+        import_btn = self._create_button(export_frame, "Import / Restore Vault", self.import_vault)
+        import_btn.pack(fill="x", pady=(10, 0))
         
         # 3. About
         about_frame = ctk.CTkFrame(content_frame, fg_color="transparent")
@@ -1204,6 +1211,59 @@ class PasswordManagerApp(ctk.CTk):
             
         except Exception as e:
             self.show_error(f"Export failed: {e}")
+
+    def import_vault(self) -> None:
+        from tkinter import filedialog
+        import shutil
+
+        # User picks the backup folder
+        import_dir = filedialog.askdirectory(title="Select backup folder to restore")
+        if not import_dir:
+            return
+
+        import_path = Path(import_dir)
+
+        # Find .db and .json files in the selected folder
+        db_files = list(import_path.glob("*.db"))
+        json_files = list(import_path.glob("*.json"))
+
+        if not db_files or not json_files:
+            self.show_error("Invalid backup folder! Must contain a .db and .json file.")
+            return
+
+        db_file = db_files[0]
+        json_file = json_files[0]
+
+        # Make sure both files share the same vault name
+        if db_file.stem != json_file.stem:
+            self.show_error("Mismatched files in backup folder!")
+            return
+
+        vault_name = db_file.stem
+        vaults_dir = Path(__file__).resolve().parent / "vaults"
+        vaults_dir.mkdir(exist_ok=True)
+
+        dest_db = vaults_dir / f"{vault_name}.db"
+        dest_json = vaults_dir / f"{vault_name}.json"
+
+        # Warn if vault already exists
+        if dest_db.exists() or dest_json.exists():
+            response = CTkMessagebox(
+                title="Vault Already Exists",
+                message=f"A vault named '{vault_name}' already exists. Overwrite it?",
+                icon="warning",
+                option_1="Cancel",
+                option_2="Overwrite"
+            )
+            if response.get() != "Overwrite":
+                return
+
+        try:
+            shutil.copy2(db_file, dest_db)
+            shutil.copy2(json_file, dest_json)
+            self.show_success(f"Vault '{vault_name}' restored! You can now unlock it from the login screen.")
+        except Exception as e:
+            self.show_error(f"Import failed: {e}")
 
     def show_about(self) -> None:
         about_window = self._create_modal_window("About")

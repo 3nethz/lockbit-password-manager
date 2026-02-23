@@ -8,6 +8,19 @@ from argon2.exceptions import (
     HashingError
 )
 
+import re
+
+
+def _validate_vault_name(name: str) -> None:
+    """Raise ValueError if the vault name contains unsafe characters."""
+    if not name:
+        raise ValueError("Vault name cannot be empty.")
+    if not re.match(r'^[a-zA-Z0-9_-]+$', name):
+        raise ValueError(
+            "Vault name may only contain letters, numbers, hyphens, and underscores."
+        )
+
+
 class Vault:
     def __init__(self,name:str):
         """
@@ -97,6 +110,7 @@ class Vault:
         Args:
             masterkey (str): The master password for this vault
         """
+        _validate_vault_name(self.name)
 
         #Set up file paths for vault storage
         BASE_DIR = Path(__file__).resolve().parent
@@ -146,6 +160,7 @@ class Vault:
         Args:
             path(str): The path where the metadata file is stored
         """
+        _validate_vault_name(self.name)
 
         #Open the JSON file for reading
         with open(path) as f:
