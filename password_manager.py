@@ -62,7 +62,7 @@ class PasswordManager:
                     password_record.password, password_record.url, 
                     password_record.notes))
         except sqlite3.Error as e:
-            print(f"Error adding password: {e}")
+            raise RuntimeError(f"Failed to add password: {e}") from e
 
     def get_password(self, title:str) -> PasswordRecord:
         """
@@ -94,10 +94,9 @@ class PasswordManager:
                 rows = cursor.fetchall()
                 return [PasswordRecord.from_dict(dict(row)) for row in rows]
         except sqlite3.Error as e:
-            print(f"Error getting password: {e}")
-            return []
+            raise RuntimeError(f"Failed to get password: {e}") from e
 
-    def update_password(self, record_id, updated_record:PasswordRecord):
+    def update_password(self, record_id: int, updated_record: PasswordRecord) -> None:
         """
         Update an existing password record in the vault.
 
@@ -131,9 +130,9 @@ class PasswordManager:
                         WHERE id = ?
                         ''',(updated_record.title, updated_record.username,updated_record.password, updated_record.url, updated_record.notes, record_id))
         except sqlite3.Error as e:
-            print(f"Error updating password: {e}")
+            raise RuntimeError(f"Failed to update password: {e}") from e
 
-    def delete_password(self, record_id):
+    def delete_password(self, record_id: int) -> None:
         """
         Delete a password record from the vault by its ID.
 
@@ -159,9 +158,9 @@ class PasswordManager:
                             WHERE id = ?
                             ''',(record_id,))
         except sqlite3.Error as e:
-            print(f"Error deleting password: {e}")
+            raise RuntimeError(f"Failed to delete password: {e}") from e
 
-    def get_all_passwords(self):
+    def get_all_passwords(self) -> list[PasswordRecord]:
         """
         Retrieve all password records from the vault.
 
@@ -183,9 +182,9 @@ class PasswordManager:
                 cursor = conn.execute('''
                 SELECT id, title, username, password, URL AS url, notes, created_at, last_modified_at
                 FROM passwords
+                ORDER BY last_modified_at DESC
                 ''')
                 rows = cursor.fetchall()
                 return [PasswordRecord.from_dict(dict(row)) for row in rows]
         except sqlite3.Error as e:
-            print(f"Error getting passwords: {e}")
-            return []
+            raise RuntimeError(f"Failed to get passwords: {e}") from e
