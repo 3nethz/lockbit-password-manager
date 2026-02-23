@@ -367,7 +367,7 @@ class PasswordManagerApp(ctk.CTk):
 
         title = ctk.CTkLabel(
             login_frame, 
-            text="Secure Vault", 
+            text="LockBit", 
             font=("Segoe UI", 28, "bold"),
             text_color=self.text_primary
         )

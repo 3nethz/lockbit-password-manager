@@ -37,7 +37,7 @@ exe = EXE(
     [],   # empty - binaries handled by COLLECT
     [],   # empty
     [],   # empty
-    name='Lockbit',
+    name='LockBit',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -53,5 +53,5 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name='Lockbit',
+    name='LockBit',
 )

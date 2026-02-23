@@ -1,4 +1,4 @@
-# Password Manager
+# Lockbit Password Manager
 
 A secure, local password manager built with Python.
 
